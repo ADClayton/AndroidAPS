@@ -7,11 +7,12 @@
 - **Part 2 — core DONE & build-verified.** GlucoseAlarmPlugin (EventNewBG → predictive low/high →
   persistent + snooze), GlucoseAlarmSchedule engine (time-of-day blocks), keys, DI, prefs, strings.
   `GlucosePredictorTest` (high side) + `GlucoseAlarmScheduleTest` pass; app compiles (Dagger OK).
+- **Part 2 — time-of-day editor DONE & build-verified.** GlucoseAlarmFragment (TimeListEdit,
+  low+high per block) edits the schedule; thresholds now come from the schedule. plugins/main + app
+  compile (Dagger fragment injector OK).
 - **Part 2 — remaining (next increments):**
-  1. Time-of-day MULTI-BLOCK editor UI (TimeListEdit fragment). Engine already supports it; the
-     plugin currently uses single all-day low/high threshold values.
-  2. KeepAliveWorker periodic re-evaluation for redundancy (currently EventNewBG only).
-  3. On-device verification of alarm sound / snooze / auto-clear UX.
+  1. KeepAliveWorker periodic re-evaluation for redundancy (currently EventNewBG only).
+  2. On-device verification of alarm sound / snooze / auto-clear UX and the schedule editor UI.
 - **Dev environment notes:** build requires JDK 21 target; the machine's Android Studio JBR is
   JDK 25 (compiles with a Kotlin fallback warning). Kotlin daemon heap raised to 6g (app module
   OOMs at the 2g default). Version set to `-dev` to disable the release clean-tree build guard.
