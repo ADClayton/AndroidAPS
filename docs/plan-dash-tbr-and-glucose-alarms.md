@@ -1,5 +1,24 @@
 # Implementation Plan: Dash TBR Sync Quieting + Local Glucose Alarms
 
+## Implementation status (updated)
+
+- **Part 1 — DONE & build-verified.** verifyPumpState tiered alerting + shared GlucosePredictor +
+  safety keys + notification/string. `GlucosePredictorTest` passes; Dash module + app compile.
+- **Part 2 — core DONE & build-verified.** GlucoseAlarmPlugin (EventNewBG → predictive low/high →
+  persistent + snooze), GlucoseAlarmSchedule engine (time-of-day blocks), keys, DI, prefs, strings.
+  `GlucosePredictorTest` (high side) + `GlucoseAlarmScheduleTest` pass; app compiles (Dagger OK).
+- **Part 2 — remaining (next increments):**
+  1. Time-of-day MULTI-BLOCK editor UI (TimeListEdit fragment). Engine already supports it; the
+     plugin currently uses single all-day low/high threshold values.
+  2. KeepAliveWorker periodic re-evaluation for redundancy (currently EventNewBG only).
+  3. On-device verification of alarm sound / snooze / auto-clear UX.
+- **Dev environment notes:** build requires JDK 21 target; the machine's Android Studio JBR is
+  JDK 25 (compiles with a Kotlin fallback warning). Kotlin daemon heap raised to 6g (app module
+  OOMs at the 2g default). Version set to `-dev` to disable the release clean-tree build guard.
+
+---
+
+
 Branch: `feature/dash-tempbasal-sync-and-glucose-alarms` (branched from `master`)
 
 This plan covers two independent changes to AndroidAPS:
