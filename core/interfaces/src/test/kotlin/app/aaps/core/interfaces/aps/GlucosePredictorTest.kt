@@ -58,4 +58,29 @@ class GlucosePredictorTest {
     @Test fun projectionMath() {
         assertThat(GlucosePredictor.projectedGlucoseMgdl(status(100.0, -10.0), 15)).isWithin(0.001).of(70.0)
     }
+
+    // --- high side ---
+
+    @Test fun nullStatusIsUnknownHigh() {
+        assertThat(GlucosePredictor.evaluateHigh(null, 180.0, 15)).isEqualTo(GlucosePredictor.HighRisk.UNKNOWN_NO_CURRENT_BG)
+    }
+
+    @Test fun currentlyAboveThresholdIsHighNow() {
+        assertThat(GlucosePredictor.evaluateHigh(status(200.0, 0.0), 180.0, 15)).isEqualTo(GlucosePredictor.HighRisk.HIGH_NOW)
+        assertThat(GlucosePredictor.evaluateHigh(status(180.0, -5.0), 180.0, 15)).isEqualTo(GlucosePredictor.HighRisk.HIGH_NOW)
+    }
+
+    @Test fun risingFastCrossesThresholdIsPredictedHigh() {
+        // 150, +12/5min, 15 min -> 150 + 36 = 186 >= 180
+        assertThat(GlucosePredictor.evaluateHigh(status(150.0, 12.0), 180.0, 15)).isEqualTo(GlucosePredictor.HighRisk.PREDICTED_HIGH)
+    }
+
+    @Test fun fallingIsNeverPredictedHigh() {
+        assertThat(GlucosePredictor.evaluateHigh(status(170.0, -5.0), 180.0, 15)).isEqualTo(GlucosePredictor.HighRisk.NOT_HIGH)
+    }
+
+    @Test fun risingButNotEnoughIsNotHigh() {
+        // 150, +2/5min, 15 min -> 156 < 180
+        assertThat(GlucosePredictor.evaluateHigh(status(150.0, 2.0), 180.0, 15)).isEqualTo(GlucosePredictor.HighRisk.NOT_HIGH)
+    }
 }

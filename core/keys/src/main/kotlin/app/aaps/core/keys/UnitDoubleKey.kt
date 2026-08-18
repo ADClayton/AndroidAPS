@@ -24,5 +24,6 @@ enum class UnitDoubleKey(
     OverviewLowMark("low_mark", 72.0, 25, 160, showInNsClientMode = false, hideParentScreenIfHidden = true),
     OverviewHighMark("high_mark", 180.0, 90, 250, showInNsClientMode = false),
     ApsLgsThreshold("lgsThreshold", 65.0, 60, 100, defaultedBySM = true, dependency = BooleanKey.ApsUseDynamicSensitivity),
-    SafetyPredictedLowThreshold("safety_predicted_low_threshold", 72.0, 40, 100, defaultedBySM = true)
+    SafetyPredictedLowThreshold("safety_predicted_low_threshold", 72.0, 40, 100, defaultedBySM = true),
+    GlucoseHighAlarmThreshold("glucose_high_alarm_threshold", 180.0, 100, 300, defaultedBySM = true)
 }

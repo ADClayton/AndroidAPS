@@ -1,6 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
 
+    <!-- Glucose Alarm -->
+    <string name="glucose_alarm">Glucose Alarms</string>
+    <string name="glucose_alarm_shortname">BG Alarm</string>
+    <string name="glucose_alarm_description">Local predictive high/low glucose alarms with time-of-day thresholds. Works even when away from the pump.</string>
+    <string name="glucose_alarm_low_message">Low glucose alarm</string>
+    <string name="glucose_alarm_high_message">High glucose alarm</string>
+    <string name="glucose_alarm_enabled_title">Enable glucose alarms</string>
+    <string name="glucose_alarm_low_enabled_title">Low glucose alarm</string>
+    <string name="glucose_alarm_low_threshold_title">Low threshold</string>
+    <string name="glucose_alarm_high_enabled_title">High glucose alarm</string>
+    <string name="glucose_alarm_high_threshold_title">High threshold</string>
+    <string name="glucose_alarm_horizon_title">Prediction horizon [min]</string>
+    <string name="glucose_alarm_snooze_title">Snooze duration [min]</string>
+
     <!-- SMS Communicator & OTP Authenticator -->
 
     <string name="smscommunicator">SMS Communicator</string>

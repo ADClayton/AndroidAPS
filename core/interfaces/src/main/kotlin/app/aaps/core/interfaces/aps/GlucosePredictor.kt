@@ -27,6 +27,20 @@ object GlucosePredictor {
         UNKNOWN_NO_CURRENT_BG
     }
 
+    enum class HighRisk {
+        /** Current BG is already at/above the threshold. */
+        HIGH_NOW,
+
+        /** Current BG is below threshold but projected to cross above it within the horizon while rising. */
+        PREDICTED_HIGH,
+
+        /** BG is available and neither at nor heading above the threshold within the horizon. */
+        NOT_HIGH,
+
+        /** No fresh BG available (CGM unreachable / data stale). NOT an "all clear". */
+        UNKNOWN_NO_CURRENT_BG
+    }
+
     /** Linear projection of BG [horizonMinutes] into the future from the short average delta. */
     fun projectedGlucoseMgdl(status: GlucoseStatus, horizonMinutes: Int): Double =
         status.glucose + status.shortAvgDelta * (horizonMinutes / 5.0)
@@ -46,5 +60,20 @@ object GlucosePredictor {
         if (status.shortAvgDelta < 0.0 && projectedGlucoseMgdl(status, horizonMinutes) <= lowThresholdMgdl)
             return LowRisk.PREDICTED_LOW
         return LowRisk.NOT_LOW
+    }
+
+    /**
+     * @param status fresh glucose status, or null when no current/fresh BG is available
+     * @param highThresholdMgdl the high threshold in mg/dL
+     * @param horizonMinutes how far ahead to project (<= 0 disables prediction, level-only)
+     */
+    fun evaluateHigh(status: GlucoseStatus?, highThresholdMgdl: Double, horizonMinutes: Int): HighRisk {
+        if (status == null) return HighRisk.UNKNOWN_NO_CURRENT_BG
+        if (status.glucose >= highThresholdMgdl) return HighRisk.HIGH_NOW
+        if (horizonMinutes <= 0) return HighRisk.NOT_HIGH
+        // Only a rising trend can predict a high crossing.
+        if (status.shortAvgDelta > 0.0 && projectedGlucoseMgdl(status, horizonMinutes) >= highThresholdMgdl)
+            return HighRisk.PREDICTED_HIGH
+        return HighRisk.NOT_HIGH
     }
 }
