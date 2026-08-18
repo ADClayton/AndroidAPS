@@ -1,16 +1,21 @@
 package app.aaps.pump.omnipod.dash
 
 import android.content.Context
+import android.os.SystemClock
 import androidx.preference.PreferenceCategory
 import androidx.preference.PreferenceManager
 import androidx.preference.PreferenceScreen
 import app.aaps.core.data.model.BS
+import app.aaps.core.data.model.RM
 import app.aaps.core.data.plugin.PluginType
 import app.aaps.core.data.pump.defs.ManufacturerType
 import app.aaps.core.data.pump.defs.PumpDescription
 import app.aaps.core.data.pump.defs.PumpType
 import app.aaps.core.data.pump.defs.TimeChangeType
 import app.aaps.core.data.time.T
+import app.aaps.core.interfaces.aps.GlucosePredictor
+import app.aaps.core.interfaces.aps.Loop
+import app.aaps.core.interfaces.iob.GlucoseStatusProvider
 import app.aaps.core.interfaces.logging.AAPSLogger
 import app.aaps.core.interfaces.logging.LTag
 import app.aaps.core.interfaces.notifications.Notification
@@ -18,6 +23,7 @@ import app.aaps.core.interfaces.plugin.OwnDatabasePlugin
 import app.aaps.core.interfaces.plugin.PluginDescription
 import app.aaps.core.interfaces.profile.Profile
 import app.aaps.core.interfaces.profile.ProfileFunction
+import app.aaps.core.interfaces.profile.ProfileUtil
 import app.aaps.core.interfaces.pump.DetailedBolusInfo
 import app.aaps.core.interfaces.pump.OmnipodDash
 import app.aaps.core.interfaces.pump.Pump
@@ -40,6 +46,8 @@ import app.aaps.core.interfaces.rx.events.EventTempBasalChange
 import app.aaps.core.interfaces.ui.UiInteraction
 import app.aaps.core.interfaces.utils.Round
 import app.aaps.core.interfaces.utils.fabric.FabricPrivacy
+import app.aaps.core.keys.IntKey
+import app.aaps.core.keys.UnitDoubleKey
 import app.aaps.core.keys.interfaces.Preferences
 import app.aaps.core.utils.DateTimeUtil
 import app.aaps.core.validators.preferences.AdaptiveIntPreference
@@ -109,7 +117,10 @@ class OmnipodDashPumpPlugin @Inject constructor(
     private val fabricPrivacy: FabricPrivacy,
     private val uiInteraction: UiInteraction,
     private val pumpEnactResultProvider: Provider<PumpEnactResult>,
-    private val dashHistoryDatabase: DashHistoryDatabase
+    private val dashHistoryDatabase: DashHistoryDatabase,
+    private val loop: Loop,
+    private val glucoseStatusProvider: GlucoseStatusProvider,
+    private val profileUtil: ProfileUtil
 ) : PumpPluginBase(
     pluginDescription = PluginDescription()
         .mainType(PluginType.PUMP)
@@ -132,6 +143,10 @@ class OmnipodDashPumpPlugin @Inject constructor(
 
     private var statusChecker: Runnable
     private var nextPodWarningCheck: Long = 0
+
+    // Counts consecutive pod/AAPS temp-basal mismatches seen across status reads. Used to detect
+    // that a mismatch is NOT self-correcting (a correction was attempted but did not take).
+    @Volatile private var consecutiveTbrMismatches = 0
     @Volatile var stopConnecting: CountDownLatch? = null
     private var disposables: CompositeDisposable = CompositeDisposable()
 
@@ -327,19 +342,25 @@ class OmnipodDashPumpPlugin @Inject constructor(
         }
     }
 
-    private fun getPodStatus(): Completable = Completable.concat(
-        listOf(
-            omnipodManager
-                .getStatus(ResponseType.StatusResponseType.DEFAULT_STATUS_RESPONSE)
-                .ignoreElements(),
-            history.updateFromState(podStateManager),
-            podStateManager.updateActiveCommand()
-                .map { handleCommandConfirmation(it) }
-                .ignoreElement(),
-            verifyPumpState(),
-            checkPodKaput(),
+    private fun getPodStatus(): Completable {
+        // Snapshot the previous status timestamp BEFORE reading status: getStatus() overwrites
+        // podStateManager.lastStatusResponseReceived, so by the time verifyPumpState() runs the
+        // value is already "now". lastStatusResponseReceived is SystemClock.elapsedRealtime().
+        val prevStatusRealtime = podStateManager.lastStatusResponseReceived
+        return Completable.concat(
+            listOf(
+                omnipodManager
+                    .getStatus(ResponseType.StatusResponseType.DEFAULT_STATUS_RESPONSE)
+                    .ignoreElements(),
+                history.updateFromState(podStateManager),
+                podStateManager.updateActiveCommand()
+                    .map { handleCommandConfirmation(it) }
+                    .ignoreElement(),
+                verifyPumpState(prevStatusRealtime),
+                checkPodKaput(),
+            )
         )
-    )
+    }
 
     private fun checkPodKaput(): Completable = Completable.defer {
         if (podStateManager.isPodKaput) {
@@ -1290,6 +1311,8 @@ class OmnipodDashPumpPlugin @Inject constructor(
         post: Completable = Completable.complete(),
         checkNoActiveCommand: Boolean = true
     ): Completable {
+        // Snapshot before the command runs; the status read inside overwrites lastStatusResponseReceived.
+        val prevStatusRealtime = podStateManager.lastStatusResponseReceived
         return Completable.concat(
             listOf(
                 pre,
@@ -1308,7 +1331,7 @@ class OmnipodDashPumpPlugin @Inject constructor(
                 podStateManager.updateActiveCommand()
                     .map { handleCommandConfirmation(it) }
                     .ignoreElement(),
-                verifyPumpState(),
+                verifyPumpState(prevStatusRealtime),
                 checkPodKaput(),
                 refreshOverview(),
                 post,
@@ -1486,15 +1509,14 @@ class OmnipodDashPumpPlugin @Inject constructor(
         }
     }
 
-    private fun verifyPumpState(): Completable = Completable.defer {
+    private fun verifyPumpState(prevStatusRealtime: Long): Completable = Completable.defer {
         aapsLogger.debug(LTag.PUMP, "verifyPumpState, AAPS: ${pumpSync.expectedPumpState().temporaryBasal} Pump: ${podStateManager.deliveryStatus}")
         val tbr = pumpSync.expectedPumpState().temporaryBasal
         if (tbr != null && podStateManager.deliveryStatus?.basalActive() == true) {
+            // Case A: AAPS expected a TBR running but the pod reverted to scheduled basal
+            // (typically a lost CANCEL confirmation, or the TBR ended on the pod while out of range).
             aapsLogger.error(LTag.PUMP, "AAPS expected a TBR running but pump has no TBR running! AAPS: ${pumpSync.expectedPumpState().temporaryBasal} Pump: ${podStateManager.deliveryStatus}")
-            // Alert user
-            val sound = if (hasBolusErrorBeepEnabled()) app.aaps.core.ui.R.raw.boluserror else 0
-            showErrorDialog(rh.gs(R.string.temp_basal_out_of_sync), sound)
-            // Sync stopped basal with AAPS
+            // Reconcile AAPS to the pod's actual state (unchanged safety behaviour).
             val ret = pumpSync.syncStopTemporaryBasalWithPumpId(
                 System.currentTimeMillis(), // Note: It would be nice if TBR end could be estimated, but this will add a lot of complexity
                 tbr.id,
@@ -1503,22 +1525,72 @@ class OmnipodDashPumpPlugin @Inject constructor(
             )
             aapsLogger.info(LTag.PUMP, "syncStopTemporaryBasalWithPumpId ret=$ret pumpId=${tbr.id}")
             podStateManager.tempBasal = null
+            // Alerting: quiet by default; loud only if uncorrectable AND a low is predicted.
+            alertTempBasalOutOfSync("expected TBR missing on pod", prevStatusRealtime)
         } else if (tbr == null && podStateManager.deliveryStatus?.tempBasalActive() == true) {
+            // Case B: AAPS expected no TBR but the pod is running one (typically a lost SET confirmation).
             aapsLogger.error(LTag.PUMP, "AAPS expected no TBR running but pump has a TBR running! AAPS: ${pumpSync.expectedPumpState().temporaryBasal} Pump: ${podStateManager.deliveryStatus}")
-            // Alert user
-            val sound = if (hasBolusErrorBeepEnabled()) app.aaps.core.ui.R.raw.boluserror else 0
-            showErrorDialog(rh.gs(R.string.temp_basal_out_of_sync), sound)
-            // If this is reached is reached there is probably a something wrong with the time (maybe it has changed?).
-            // No way to calculate the TBR end time and update pumpSync properly.
+            // Out-of-sync NOTICE follows the same quiet/loud rule. The cancel below keeps its own
+            // urgent OMNIPOD_TBR_ALERTS alarm when the cancel is unconfirmed - that is untouched.
+            alertTempBasalOutOfSync("unexpected TBR active on pod", prevStatusRealtime)
             // Cancel TBR running on Pump
             return@defer observeNoActiveTempBasal()
                 .concatWith(
                     podStateManager.updateActiveCommand()
                         .map { handleCommandConfirmation(it) }
                         .ignoreElement())
+        } else {
+            // Pod and AAPS agree - reset escalation state.
+            consecutiveTbrMismatches = 0
         }
 
         return@defer Completable.complete()
+    }
+
+    /**
+     * Decide how to alert on a temp-basal out-of-sync condition. The pod state has already been
+     * reconciled by the caller. Rule (see docs/plan-dash-tbr-and-glucose-alarms.md):
+     * raise the LOUD modal only when the situation cannot self-correct AND a low is predicted
+     * from real BG data; otherwise a silent, auto-expiring INFO notice. With no fresh BG
+     * (CGM unreachable) no audible alarm is made - that no-data case is owned by the separate
+     * missed-BG alarm.
+     */
+    private fun alertTempBasalOutOfSync(reason: String, prevStatusRealtime: Long) {
+        consecutiveTbrMismatches++
+
+        // (a) Cannot self-correct: not in active closed-loop, OR the mismatch persists across
+        //     status reads (a correction was attempted but did not take -> delivery not confirmable).
+        val activeClosedLoop = loop.isEnabled() && loop.runningMode == RM.Mode.CLOSED_LOOP
+        val persisted = consecutiveTbrMismatches >= 2
+        val cannotSelfCorrect = !activeClosedLoop || persisted
+
+        // (b) Predicted low from REAL data. No fresh BG -> UNKNOWN -> not a predicted low -> no alarm.
+        val lowThresholdMgdl = profileUtil.convertToMgdlDetect(preferences.get(UnitDoubleKey.SafetyPredictedLowThreshold))
+        val horizon = preferences.get(IntKey.SafetyPredictedLowHorizon)
+        val glucoseStatus = glucoseStatusProvider.getGlucoseStatusData(allowOldData = false)
+        val lowRisk = GlucosePredictor.evaluateLow(glucoseStatus, lowThresholdMgdl, horizon)
+        val predictedLow = lowRisk == GlucosePredictor.LowRisk.LOW_NOW || lowRisk == GlucosePredictor.LowRisk.PREDICTED_LOW
+
+        val gapMs = if (prevStatusRealtime > 0) SystemClock.elapsedRealtime() - prevStatusRealtime else -1
+        if (cannotSelfCorrect && predictedLow) {
+            aapsLogger.warn(
+                LTag.PUMP,
+                "Temp basal out of sync ($reason): LOUD alert. closedLoop=$activeClosedLoop persisted=$persisted lowRisk=$lowRisk gapMs=$gapMs"
+            )
+            val sound = if (hasBolusErrorBeepEnabled()) app.aaps.core.ui.R.raw.boluserror else 0
+            showErrorDialog(rh.gs(R.string.temp_basal_out_of_sync), sound)
+        } else {
+            aapsLogger.info(
+                LTag.PUMP,
+                "Temp basal out of sync ($reason): silent notice. closedLoop=$activeClosedLoop persisted=$persisted lowRisk=$lowRisk gapMs=$gapMs"
+            )
+            uiInteraction.addNotificationValidFor(
+                Notification.OMNIPOD_TBR_SYNC,
+                rh.gs(R.string.temp_basal_out_of_sync_info),
+                Notification.INFO,
+                60
+            )
+        }
     }
 
     private fun showErrorDialog(message: String, sound: Int) {
