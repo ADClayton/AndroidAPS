@@ -30,7 +30,6 @@ wear/pumpcontrol/*
 .kotlin/*
 /*.log
 *.preferences_pb
-
-/maui/AndroidAPSMaui/bin
-/maui/AndroidAPSMaui/obj
-/maui/AndroidAPSMaui/.vs
+/buildSrc/.kotlin
+.claude/settings.local.json
+.claude/CLAUDE_COMMANDS.md
