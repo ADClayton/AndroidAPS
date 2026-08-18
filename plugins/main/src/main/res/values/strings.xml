@@ -14,6 +14,8 @@
     <string name="glucose_alarm_high_threshold_title">High threshold</string>
     <string name="glucose_alarm_horizon_title">Prediction horizon [min]</string>
     <string name="glucose_alarm_snooze_title">Snooze duration [min]</string>
+    <string name="glucose_alarm_schedule_title">Low / High alarm thresholds</string>
+    <string name="glucose_alarm_schedule_description">Set low and high glucose alarm thresholds per time of day. Add blocks with the + button.</string>
 
     <!-- SMS Communicator & OTP Authenticator -->
 

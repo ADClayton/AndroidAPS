@@ -29,7 +29,6 @@ import app.aaps.core.keys.UnitDoubleKey
 import app.aaps.core.keys.interfaces.Preferences
 import app.aaps.core.validators.preferences.AdaptiveIntPreference
 import app.aaps.core.validators.preferences.AdaptiveSwitchPreference
-import app.aaps.core.validators.preferences.AdaptiveUnitPreference
 import app.aaps.plugins.main.R
 import app.aaps.plugins.main.general.overview.notifications.NotificationWithAction
 import io.reactivex.rxjava3.disposables.CompositeDisposable
@@ -64,6 +63,7 @@ class GlucoseAlarmPlugin @Inject constructor(
 ) : PluginBaseWithPreferences(
     pluginDescription = PluginDescription()
         .mainType(PluginType.GENERAL)
+        .fragmentClass(GlucoseAlarmFragment::class.java.name)
         .pluginName(R.string.glucose_alarm)
         .shortName(R.string.glucose_alarm_shortname)
         .preferencesId(PluginDescription.PREFERENCE_SCREEN)
@@ -127,15 +127,20 @@ class GlucoseAlarmPlugin @Inject constructor(
 
         if (preferences.get(GlucoseAlarmBooleanKey.LowEnabled)) {
             val low = schedule.lowAt(secondsOfDay)
-            val risk = GlucosePredictor.evaluateLow(status, low, horizon)
-            val active = risk == GlucosePredictor.LowRisk.LOW_NOW || risk == GlucosePredictor.LowRisk.PREDICTED_LOW
-            handleAlarm(isLow = true, active = active, riskLabel = risk.name)
+            // Guard against an unset (0) threshold from a freshly added, not-yet-edited block.
+            if (low > 0.0) {
+                val risk = GlucosePredictor.evaluateLow(status, low, horizon)
+                val active = risk == GlucosePredictor.LowRisk.LOW_NOW || risk == GlucosePredictor.LowRisk.PREDICTED_LOW
+                handleAlarm(isLow = true, active = active, riskLabel = risk.name)
+            }
         }
         if (preferences.get(GlucoseAlarmBooleanKey.HighEnabled)) {
             val high = schedule.highAt(secondsOfDay)
-            val risk = GlucosePredictor.evaluateHigh(status, high, horizon)
-            val active = risk == GlucosePredictor.HighRisk.HIGH_NOW || risk == GlucosePredictor.HighRisk.PREDICTED_HIGH
-            handleAlarm(isLow = false, active = active, riskLabel = risk.name)
+            if (high > 0.0) {
+                val risk = GlucosePredictor.evaluateHigh(status, high, horizon)
+                val active = risk == GlucosePredictor.HighRisk.HIGH_NOW || risk == GlucosePredictor.HighRisk.PREDICTED_HIGH
+                handleAlarm(isLow = false, active = active, riskLabel = risk.name)
+            }
         }
     }
 
@@ -183,9 +188,7 @@ class GlucoseAlarmPlugin @Inject constructor(
             initialExpandedChildrenCount = 0
             addPreference(AdaptiveSwitchPreference(ctx = context, booleanKey = GlucoseAlarmBooleanKey.Enabled, title = R.string.glucose_alarm_enabled_title))
             addPreference(AdaptiveSwitchPreference(ctx = context, booleanKey = GlucoseAlarmBooleanKey.LowEnabled, title = R.string.glucose_alarm_low_enabled_title))
-            addPreference(AdaptiveUnitPreference(ctx = context, unitKey = UnitDoubleKey.SafetyPredictedLowThreshold, title = R.string.glucose_alarm_low_threshold_title))
             addPreference(AdaptiveSwitchPreference(ctx = context, booleanKey = GlucoseAlarmBooleanKey.HighEnabled, title = R.string.glucose_alarm_high_enabled_title))
-            addPreference(AdaptiveUnitPreference(ctx = context, unitKey = UnitDoubleKey.GlucoseHighAlarmThreshold, title = R.string.glucose_alarm_high_threshold_title))
             addPreference(AdaptiveIntPreference(ctx = context, intKey = IntKey.SafetyPredictedLowHorizon, title = R.string.glucose_alarm_horizon_title))
             addPreference(AdaptiveIntPreference(ctx = context, intKey = GlucoseAlarmIntKey.SnoozeMinutes, title = R.string.glucose_alarm_snooze_title))
         }
