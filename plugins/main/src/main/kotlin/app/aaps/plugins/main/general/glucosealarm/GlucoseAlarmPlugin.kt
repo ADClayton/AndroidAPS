@@ -159,39 +159,47 @@ class GlucoseAlarmPlugin @Inject constructor(
     }
 
     private fun lowTier(status: GlucoseStatus, sec: Int): Tier = when {
+        // Urgent always sounds (no trend suppression); warning is suppressed while recovering.
         preferences.get(GlucoseAlarmBooleanKey.LowUrgentEnabled) &&
-            isLow(status, GlucoseAlarmStringNonKey.LowUrgentSchedule, LOW_URGENT_DEF, sec) -> Tier.URGENT
+            isLow(status, GlucoseAlarmStringNonKey.LowUrgentSchedule, LOW_URGENT_DEF, sec, suppressWhenRecovering = false) -> Tier.URGENT
 
         preferences.get(GlucoseAlarmBooleanKey.LowWarnEnabled) &&
-            isLow(status, GlucoseAlarmStringNonKey.LowWarnSchedule, LOW_WARN_DEF, sec)     -> Tier.WARNING
+            isLow(status, GlucoseAlarmStringNonKey.LowWarnSchedule, LOW_WARN_DEF, sec, suppressWhenRecovering = true)      -> Tier.WARNING
 
-        else                                                                              -> Tier.NONE
+        else                                                                                                             -> Tier.NONE
     }
 
     private fun highTier(status: GlucoseStatus, sec: Int): Tier = when {
         preferences.get(GlucoseAlarmBooleanKey.HighUrgentEnabled) &&
-            isHigh(status, GlucoseAlarmStringNonKey.HighUrgentSchedule, HIGH_URGENT_DEF, sec) -> Tier.URGENT
+            isHigh(status, GlucoseAlarmStringNonKey.HighUrgentSchedule, HIGH_URGENT_DEF, sec, suppressWhenRecovering = false) -> Tier.URGENT
 
         preferences.get(GlucoseAlarmBooleanKey.HighWarnEnabled) &&
-            isHigh(status, GlucoseAlarmStringNonKey.HighWarnSchedule, HIGH_WARN_DEF, sec)     -> Tier.WARNING
+            isHigh(status, GlucoseAlarmStringNonKey.HighWarnSchedule, HIGH_WARN_DEF, sec, suppressWhenRecovering = true)      -> Tier.WARNING
 
-        else                                                                                 -> Tier.NONE
+        else                                                                                                                -> Tier.NONE
     }
 
-    private fun isLow(status: GlucoseStatus, key: GlucoseAlarmStringNonKey, def: Double, sec: Int): Boolean {
+    private fun isLow(status: GlucoseStatus, key: GlucoseAlarmStringNonKey, def: Double, sec: Int, suppressWhenRecovering: Boolean): Boolean {
         val sched = GlucoseAlarmSchedule.fromJson(preferences.get(key), def, HORIZON_DEF)
         val threshold = sched.thresholdAt(sec)
         if (threshold <= 0.0) return false
         val risk = GlucosePredictor.evaluateLow(status, threshold, sched.horizonAt(sec))
-        return risk == GlucosePredictor.LowRisk.LOW_NOW || risk == GlucosePredictor.LowRisk.PREDICTED_LOW
+        if (risk != GlucosePredictor.LowRisk.LOW_NOW && risk != GlucosePredictor.LowRisk.PREDICTED_LOW) return false
+        // Don't alarm a currently-low reading that is already recovering (rising). A PREDICTED_LOW
+        // only occurs while falling, so it is never suppressed.
+        if (suppressWhenRecovering && risk == GlucosePredictor.LowRisk.LOW_NOW && status.shortAvgDelta > 0.0) return false
+        return true
     }
 
-    private fun isHigh(status: GlucoseStatus, key: GlucoseAlarmStringNonKey, def: Double, sec: Int): Boolean {
+    private fun isHigh(status: GlucoseStatus, key: GlucoseAlarmStringNonKey, def: Double, sec: Int, suppressWhenRecovering: Boolean): Boolean {
         val sched = GlucoseAlarmSchedule.fromJson(preferences.get(key), def, HORIZON_DEF)
         val threshold = sched.thresholdAt(sec)
         if (threshold <= 0.0) return false
         val risk = GlucosePredictor.evaluateHigh(status, threshold, sched.horizonAt(sec))
-        return risk == GlucosePredictor.HighRisk.HIGH_NOW || risk == GlucosePredictor.HighRisk.PREDICTED_HIGH
+        if (risk != GlucosePredictor.HighRisk.HIGH_NOW && risk != GlucosePredictor.HighRisk.PREDICTED_HIGH) return false
+        // Don't alarm a currently-high reading that is already recovering (falling).
+        if (suppressWhenRecovering && risk == GlucosePredictor.HighRisk.HIGH_NOW && status.shortAvgDelta < 0.0) return false
+        return true
     }
 
     private fun clearChannel(isLow: Boolean) = handleChannel(isLow, Tier.NONE)
