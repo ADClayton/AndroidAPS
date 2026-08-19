@@ -17,11 +17,10 @@
             android:text="@string/glucose_alarm_schedule_description"
             android:textStyle="italic" />
 
-        <LinearLayout
-            android:id="@+id/glucose_alarm_schedule_holder"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:orientation="vertical" />
+        <LinearLayout android:id="@+id/glucose_alarm_low_warn_holder" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" />
+        <LinearLayout android:id="@+id/glucose_alarm_low_urgent_holder" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" />
+        <LinearLayout android:id="@+id/glucose_alarm_high_warn_holder" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" />
+        <LinearLayout android:id="@+id/glucose_alarm_high_urgent_holder" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" />
 
     </LinearLayout>
 

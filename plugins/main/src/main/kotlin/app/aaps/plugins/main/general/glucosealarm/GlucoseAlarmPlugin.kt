@@ -1,6 +1,10 @@
 package app.aaps.plugins.main.general.glucosealarm
 
+import android.annotation.SuppressLint
 import android.content.Context
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.PowerManager
 import androidx.preference.PreferenceCategory
 import androidx.preference.PreferenceManager
 import androidx.preference.PreferenceScreen
@@ -15,7 +19,6 @@ import app.aaps.core.interfaces.logging.LTag
 import app.aaps.core.interfaces.notifications.Notification
 import app.aaps.core.interfaces.plugin.PluginBaseWithPreferences
 import app.aaps.core.interfaces.plugin.PluginDescription
-import app.aaps.core.interfaces.profile.ProfileUtil
 import app.aaps.core.interfaces.resources.ResourceHelper
 import app.aaps.core.interfaces.rx.AapsSchedulers
 import app.aaps.core.interfaces.rx.bus.RxBus
@@ -24,9 +27,8 @@ import app.aaps.core.interfaces.rx.events.EventNewBG
 import app.aaps.core.interfaces.rx.events.EventNewNotification
 import app.aaps.core.interfaces.utils.DateUtil
 import app.aaps.core.interfaces.utils.fabric.FabricPrivacy
-import app.aaps.core.keys.IntKey
-import app.aaps.core.keys.UnitDoubleKey
 import app.aaps.core.keys.interfaces.Preferences
+import app.aaps.core.ui.toast.ToastUtils
 import app.aaps.core.validators.preferences.AdaptiveIntPreference
 import app.aaps.core.validators.preferences.AdaptiveSwitchPreference
 import app.aaps.plugins.main.R
@@ -39,13 +41,13 @@ import javax.inject.Provider
 import javax.inject.Singleton
 
 /**
- * Local predictive glucose alarms (Part 2). Runs entirely on-phone so it works even when the
- * pump is out of range. Evaluates the latest BG against time-of-day low/high thresholds using the
- * shared [GlucosePredictor] (level + predictive projection), and raises persistent, snooze-able
- * notifications.
+ * Local predictive glucose alarms with a two-tier (warning / urgent) system per side.
  *
- * No-data rule: if there is no fresh BG (CGM unreachable / stale) no alarm is raised - that case
- * is owned by the separate missed-BG alarm.
+ * Each of the four bound-sets (low-warning, low-urgent, high-warning, high-urgent) has its own
+ * time-of-day schedule of {threshold, prediction-window}. Crossing a warning bound plays 2 beeps;
+ * crossing the more extreme urgent bound plays 3 beeps (same pitch: C5 for low, F6 for high).
+ * While a channel is active the beep repeats once a minute until snoozed; escalation from warning
+ * to urgent breaks an active snooze. No fresh BG -> no alarm (owned by the missed-BG alarm).
  */
 @Singleton
 class GlucoseAlarmPlugin @Inject constructor(
@@ -57,8 +59,8 @@ class GlucoseAlarmPlugin @Inject constructor(
     private val fabricPrivacy: FabricPrivacy,
     private val persistenceLayer: PersistenceLayer,
     private val glucoseStatusProvider: GlucoseStatusProvider,
-    private val profileUtil: ProfileUtil,
     private val dateUtil: DateUtil,
+    private val context: Context,
     private val notificationWithActionProvider: Provider<NotificationWithAction>
 ) : PluginBaseWithPreferences(
     pluginDescription = PluginDescription()
@@ -75,40 +77,70 @@ class GlucoseAlarmPlugin @Inject constructor(
     aapsLogger, rh, preferences
 ) {
 
+    private enum class Tier { NONE, WARNING, URGENT }
+
     private val disposable = CompositeDisposable()
+    private var handler: Handler? = null
+    private var wakeLock: PowerManager.WakeLock? = null
+
+    // In-memory severity of the last fired alarm per channel; used to break snooze on escalation.
+    @Volatile private var lastLowTier = 0
+    @Volatile private var lastHighTier = 0
+
+    private val refreshLoop = Runnable { evaluateAndReschedule() }
 
     companion object {
 
-        // A reading older than this is treated as "no fresh BG" -> no alarm (missed-BG alarm owns it).
         private const val STALE_MINUTES = 11L
+        private val RE_ALARM_MS = T.mins(1).msecs()      // repeat beep once a minute while active
+        private val TICK_MS = T.secs(60).msecs()
 
-        // While a condition stays active the alarm re-fires after this interval (persistence),
-        // unless the user snoozed it for longer.
-        private val RE_ALARM_MS = T.mins(5).msecs()
+        // Defaults used when a schedule has never been configured.
+        private const val LOW_WARN_DEF = 80.0
+        private const val LOW_URGENT_DEF = 60.0
+        private const val HIGH_WARN_DEF = 180.0
+        private const val HIGH_URGENT_DEF = 250.0
+        private const val HORIZON_DEF = 15
     }
 
+    @SuppressLint("WakelockTimeout")
     override fun onStart() {
         super.onStart()
+        handler = Handler(HandlerThread(this::class.simpleName + "Handler").also { it.start() }.looper)
         disposable += rxBus
             .toObservable(EventNewBG::class.java)
             .observeOn(aapsSchedulers.io)
-            .subscribe({ evaluate() }, fabricPrivacy::logException)
+            .subscribe({ handler?.post { evaluate() } }, fabricPrivacy::logException)
+        handler?.postDelayed(refreshLoop, TICK_MS)
     }
 
     override fun onStop() {
         disposable.clear()
+        handler?.removeCallbacksAndMessages(null)
+        handler?.looper?.quit()
+        handler = null
+        releaseWake()
         super.onStop()
     }
 
-    /** Evaluate current BG against the thresholds and raise/clear alarms. Safe to call repeatedly. */
+    private fun evaluateAndReschedule() {
+        try {
+            evaluate()
+        } finally {
+            handler?.postDelayed(refreshLoop, TICK_MS)
+        }
+    }
+
+    /** Evaluate current BG against both tiers on each side and raise/clear/repeat alarms. */
     fun evaluate() {
-        if (!preferences.get(GlucoseAlarmBooleanKey.Enabled)) return
-
-        val gv = persistenceLayer.getLastGlucoseValue() ?: return
-        if (dateUtil.isOlderThan(gv.timestamp, STALE_MINUTES)) return // no fresh BG -> no alarm
-
-        // Prefer a full GlucoseStatus (has trend) for prediction; fall back to a level-only status
-        // built from the fresh reading when the APS-provided status is unavailable/old.
+        if (!preferences.get(GlucoseAlarmBooleanKey.Enabled)) {
+            clearChannel(isLow = true); clearChannel(isLow = false); releaseWake(); return
+        }
+        val gv = persistenceLayer.getLastGlucoseValue()
+        if (gv == null || dateUtil.isOlderThan(gv.timestamp, STALE_MINUTES)) {
+            // No fresh BG -> no alarm; the missed-BG alarm owns the no-data case.
+            clearChannel(isLow = true); clearChannel(isLow = false); releaseWake(); return
+        }
         val status: GlucoseStatus = glucoseStatusProvider.getGlucoseStatusData(allowOldData = false)
             ?: object : GlucoseStatus {
                 override val glucose: Double = gv.value
@@ -118,57 +150,97 @@ class GlucoseAlarmPlugin @Inject constructor(
                 override val longAvgDelta: Double = 0.0
                 override val date: Long = gv.timestamp
             }
-
-        val horizon = preferences.get(IntKey.SafetyPredictedLowHorizon)
-        val lowThresholdMgdl = profileUtil.convertToMgdlDetect(preferences.get(UnitDoubleKey.SafetyPredictedLowThreshold))
-        val highThresholdMgdl = profileUtil.convertToMgdlDetect(preferences.get(UnitDoubleKey.GlucoseHighAlarmThreshold))
-        val schedule = GlucoseAlarmSchedule.fromJson(preferences.get(GlucoseAlarmStringNonKey.Schedule), lowThresholdMgdl, highThresholdMgdl)
-        val secondsOfDay = secondsOfDay()
-
-        if (preferences.get(GlucoseAlarmBooleanKey.LowEnabled)) {
-            val low = schedule.lowAt(secondsOfDay)
-            // Guard against an unset (0) threshold from a freshly added, not-yet-edited block.
-            if (low > 0.0) {
-                val risk = GlucosePredictor.evaluateLow(status, low, horizon)
-                val active = risk == GlucosePredictor.LowRisk.LOW_NOW || risk == GlucosePredictor.LowRisk.PREDICTED_LOW
-                handleAlarm(isLow = true, active = active, riskLabel = risk.name)
-            }
-        }
-        if (preferences.get(GlucoseAlarmBooleanKey.HighEnabled)) {
-            val high = schedule.highAt(secondsOfDay)
-            if (high > 0.0) {
-                val risk = GlucosePredictor.evaluateHigh(status, high, horizon)
-                val active = risk == GlucosePredictor.HighRisk.HIGH_NOW || risk == GlucosePredictor.HighRisk.PREDICTED_HIGH
-                handleAlarm(isLow = false, active = active, riskLabel = risk.name)
-            }
-        }
+        val sec = secondsOfDay()
+        val lowTier = lowTier(status, sec)
+        val highTier = highTier(status, sec)
+        handleChannel(isLow = true, tier = lowTier)
+        handleChannel(isLow = false, tier = highTier)
+        if (lowTier != Tier.NONE || highTier != Tier.NONE) acquireWake() else releaseWake()
     }
 
-    private fun handleAlarm(isLow: Boolean, active: Boolean, riskLabel: String) {
+    private fun lowTier(status: GlucoseStatus, sec: Int): Tier = when {
+        preferences.get(GlucoseAlarmBooleanKey.LowUrgentEnabled) &&
+            isLow(status, GlucoseAlarmStringNonKey.LowUrgentSchedule, LOW_URGENT_DEF, sec) -> Tier.URGENT
+
+        preferences.get(GlucoseAlarmBooleanKey.LowWarnEnabled) &&
+            isLow(status, GlucoseAlarmStringNonKey.LowWarnSchedule, LOW_WARN_DEF, sec)     -> Tier.WARNING
+
+        else                                                                              -> Tier.NONE
+    }
+
+    private fun highTier(status: GlucoseStatus, sec: Int): Tier = when {
+        preferences.get(GlucoseAlarmBooleanKey.HighUrgentEnabled) &&
+            isHigh(status, GlucoseAlarmStringNonKey.HighUrgentSchedule, HIGH_URGENT_DEF, sec) -> Tier.URGENT
+
+        preferences.get(GlucoseAlarmBooleanKey.HighWarnEnabled) &&
+            isHigh(status, GlucoseAlarmStringNonKey.HighWarnSchedule, HIGH_WARN_DEF, sec)     -> Tier.WARNING
+
+        else                                                                                 -> Tier.NONE
+    }
+
+    private fun isLow(status: GlucoseStatus, key: GlucoseAlarmStringNonKey, def: Double, sec: Int): Boolean {
+        val sched = GlucoseAlarmSchedule.fromJson(preferences.get(key), def, HORIZON_DEF)
+        val threshold = sched.thresholdAt(sec)
+        if (threshold <= 0.0) return false
+        val risk = GlucosePredictor.evaluateLow(status, threshold, sched.horizonAt(sec))
+        return risk == GlucosePredictor.LowRisk.LOW_NOW || risk == GlucosePredictor.LowRisk.PREDICTED_LOW
+    }
+
+    private fun isHigh(status: GlucoseStatus, key: GlucoseAlarmStringNonKey, def: Double, sec: Int): Boolean {
+        val sched = GlucoseAlarmSchedule.fromJson(preferences.get(key), def, HORIZON_DEF)
+        val threshold = sched.thresholdAt(sec)
+        if (threshold <= 0.0) return false
+        val risk = GlucosePredictor.evaluateHigh(status, threshold, sched.horizonAt(sec))
+        return risk == GlucosePredictor.HighRisk.HIGH_NOW || risk == GlucosePredictor.HighRisk.PREDICTED_HIGH
+    }
+
+    private fun clearChannel(isLow: Boolean) = handleChannel(isLow, Tier.NONE)
+
+    private fun handleChannel(isLow: Boolean, tier: Tier) {
         val id = if (isLow) Notification.GLUCOSE_ALARM_LOW else Notification.GLUCOSE_ALARM_HIGH
         val nextKey = if (isLow) GlucoseAlarmLongNonKey.NextLowAlarm else GlucoseAlarmLongNonKey.NextHighAlarm
 
-        if (!active) {
-            // Condition cleared: dismiss and reset so the next crossing alarms immediately.
+        if (tier == Tier.NONE) {
+            if (isLow) lastLowTier = 0 else lastHighTier = 0
             if (preferences.get(nextKey) != 0L) preferences.put(nextKey, 0L)
             rxBus.send(EventDismissNotification(id))
             return
         }
-        // Suppressed by re-alarm throttle or an active snooze.
-        if (preferences.get(nextKey) > dateUtil.now()) return
 
-        aapsLogger.info(LTag.CORE, "Glucose alarm firing: ${if (isLow) "LOW" else "HIGH"} ($riskLabel)")
+        val lastTier = if (isLow) lastLowTier else lastHighTier
+        val escalated = tier.ordinal > lastTier
+        // Suppressed while within the 1-min repeat window or an active snooze, unless escalating.
+        if (!escalated && preferences.get(nextKey) > dateUtil.now()) return
+
+        aapsLogger.info(LTag.CORE, "Glucose alarm firing: ${if (isLow) "LOW" else "HIGH"} $tier")
+        playSound(soundFor(isLow, tier))
+
         val text = rh.gs(if (isLow) R.string.glucose_alarm_low_message else R.string.glucose_alarm_high_message)
         val notification = notificationWithActionProvider.get().with(id, text, Notification.URGENT, validityCheck = null)
-        notification.soundId = if (isLow) R.raw.urgentalarm else app.aaps.core.ui.R.raw.alarm
         val snoozeMs = T.mins(preferences.get(GlucoseAlarmIntKey.SnoozeMinutes).toLong()).msecs()
         notification.action(app.aaps.core.ui.R.string.snooze) {
             preferences.put(nextKey, dateUtil.now() + snoozeMs)
             rxBus.send(EventDismissNotification(id))
         }
-        // Persistent: re-fire after RE_ALARM_MS while the condition remains active.
-        preferences.put(nextKey, dateUtil.now() + RE_ALARM_MS)
         rxBus.send(EventNewNotification(notification))
+
+        if (isLow) lastLowTier = tier.ordinal else lastHighTier = tier.ordinal
+        preferences.put(nextKey, dateUtil.now() + RE_ALARM_MS)
+    }
+
+    private fun soundFor(isLow: Boolean, tier: Tier): Int = when {
+        isLow && tier == Tier.URGENT  -> R.raw.glucose_alarm_low_urgent
+        isLow                         -> R.raw.glucose_alarm_low
+        tier == Tier.URGENT           -> R.raw.glucose_alarm_high_urgent
+        else                          -> R.raw.glucose_alarm_high
+    }
+
+    private fun playSound(soundId: Int) {
+        try {
+            ToastUtils.playSound(context, soundId)
+        } catch (e: Exception) {
+            aapsLogger.error(LTag.CORE, "Glucose alarm playSound failed", e)
+        }
     }
 
     private fun secondsOfDay(): Int {
@@ -177,9 +249,20 @@ class GlucoseAlarmPlugin @Inject constructor(
         return cal.get(Calendar.HOUR_OF_DAY) * 3600 + cal.get(Calendar.MINUTE) * 60 + cal.get(Calendar.SECOND)
     }
 
+    @SuppressLint("WakelockTimeout")
+    private fun acquireWake() {
+        if (wakeLock == null)
+            wakeLock = (context.getSystemService(Context.POWER_SERVICE) as PowerManager?)
+                ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "AAPS:GlucoseAlarmPlugin")
+        if (wakeLock?.isHeld != true) wakeLock?.acquire()
+    }
+
+    private fun releaseWake() {
+        if (wakeLock?.isHeld == true) wakeLock?.release()
+    }
+
     override fun addPreferenceScreen(preferenceManager: PreferenceManager, parent: PreferenceScreen, context: Context, requiredKey: String?) {
         if (requiredKey != null) return
-
         val category = PreferenceCategory(context)
         parent.addPreference(category)
         category.apply {
@@ -187,9 +270,10 @@ class GlucoseAlarmPlugin @Inject constructor(
             title = rh.gs(R.string.glucose_alarm)
             initialExpandedChildrenCount = 0
             addPreference(AdaptiveSwitchPreference(ctx = context, booleanKey = GlucoseAlarmBooleanKey.Enabled, title = R.string.glucose_alarm_enabled_title))
-            addPreference(AdaptiveSwitchPreference(ctx = context, booleanKey = GlucoseAlarmBooleanKey.LowEnabled, title = R.string.glucose_alarm_low_enabled_title))
-            addPreference(AdaptiveSwitchPreference(ctx = context, booleanKey = GlucoseAlarmBooleanKey.HighEnabled, title = R.string.glucose_alarm_high_enabled_title))
-            addPreference(AdaptiveIntPreference(ctx = context, intKey = IntKey.SafetyPredictedLowHorizon, title = R.string.glucose_alarm_horizon_title))
+            addPreference(AdaptiveSwitchPreference(ctx = context, booleanKey = GlucoseAlarmBooleanKey.LowWarnEnabled, title = R.string.glucose_alarm_low_warn_title))
+            addPreference(AdaptiveSwitchPreference(ctx = context, booleanKey = GlucoseAlarmBooleanKey.LowUrgentEnabled, title = R.string.glucose_alarm_low_urgent_title))
+            addPreference(AdaptiveSwitchPreference(ctx = context, booleanKey = GlucoseAlarmBooleanKey.HighWarnEnabled, title = R.string.glucose_alarm_high_warn_title))
+            addPreference(AdaptiveSwitchPreference(ctx = context, booleanKey = GlucoseAlarmBooleanKey.HighUrgentEnabled, title = R.string.glucose_alarm_high_urgent_title))
             addPreference(AdaptiveIntPreference(ctx = context, intKey = GlucoseAlarmIntKey.SnoozeMinutes, title = R.string.glucose_alarm_snooze_title))
         }
     }

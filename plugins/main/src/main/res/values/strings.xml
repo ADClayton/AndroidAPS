@@ -8,14 +8,12 @@
     <string name="glucose_alarm_low_message">Low glucose alarm</string>
     <string name="glucose_alarm_high_message">High glucose alarm</string>
     <string name="glucose_alarm_enabled_title">Enable glucose alarms</string>
-    <string name="glucose_alarm_low_enabled_title">Low glucose alarm</string>
-    <string name="glucose_alarm_low_threshold_title">Low threshold</string>
-    <string name="glucose_alarm_high_enabled_title">High glucose alarm</string>
-    <string name="glucose_alarm_high_threshold_title">High threshold</string>
-    <string name="glucose_alarm_horizon_title">Prediction horizon [min]</string>
+    <string name="glucose_alarm_low_warn_title">Low warning (2 beeps)</string>
+    <string name="glucose_alarm_low_urgent_title">Low urgent (3 beeps)</string>
+    <string name="glucose_alarm_high_warn_title">High warning (2 beeps)</string>
+    <string name="glucose_alarm_high_urgent_title">High urgent (3 beeps)</string>
     <string name="glucose_alarm_snooze_title">Snooze duration [min]</string>
-    <string name="glucose_alarm_schedule_title">Low / High alarm thresholds</string>
-    <string name="glucose_alarm_schedule_description">Set low and high glucose alarm thresholds per time of day. Add blocks with the + button.</string>
+    <string name="glucose_alarm_schedule_description">For each alarm set a threshold and prediction window (minutes), per time of day. Add time blocks with the + button. Enable/disable each alarm in the plugin preferences.</string>
 
     <!-- SMS Communicator & OTP Authenticator -->
 

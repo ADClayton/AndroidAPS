@@ -21,8 +21,10 @@ enum class GlucoseAlarmBooleanKey(
 ) : BooleanPreferenceKey {
 
     Enabled("glucose_alarm_enabled", false),
-    LowEnabled("glucose_alarm_low_enabled", true, dependency = Enabled),
-    HighEnabled("glucose_alarm_high_enabled", true, dependency = Enabled),
+    LowWarnEnabled("glucose_alarm_low_warn_enabled", true, dependency = Enabled),
+    LowUrgentEnabled("glucose_alarm_low_urgent_enabled", false, dependency = Enabled),
+    HighWarnEnabled("glucose_alarm_high_warn_enabled", true, dependency = Enabled),
+    HighUrgentEnabled("glucose_alarm_high_urgent_enabled", false, dependency = Enabled),
 }
 
 enum class GlucoseAlarmIntKey(
@@ -51,8 +53,11 @@ enum class GlucoseAlarmStringNonKey(
     override val exportable: Boolean = true
 ) : StringNonPreferenceKey {
 
-    // JSON array of { seconds, low, high } blocks (mg/dL). Empty -> single all-day block from thresholds.
-    Schedule("glucose_alarm_schedule", ""),
+    // Per bound-set time-of-day schedules. Each is a JSON array of { seconds, value(mg/dL), horizon(min) } blocks.
+    LowWarnSchedule("glucose_alarm_low_warn_schedule", ""),
+    LowUrgentSchedule("glucose_alarm_low_urgent_schedule", ""),
+    HighWarnSchedule("glucose_alarm_high_warn_schedule", ""),
+    HighUrgentSchedule("glucose_alarm_high_urgent_schedule", ""),
 }
 
 enum class GlucoseAlarmLongNonKey(
@@ -61,7 +66,7 @@ enum class GlucoseAlarmLongNonKey(
     override val exportable: Boolean = true
 ) : LongNonPreferenceKey {
 
-    // Timestamp until which the given alarm is suppressed (re-alarm throttle + snooze).
+    // Timestamp until which the given channel is suppressed (1-min re-alarm throttle + snooze).
     NextLowAlarm("glucose_alarm_next_low", 0L),
     NextHighAlarm("glucose_alarm_next_high", 0L),
 }
