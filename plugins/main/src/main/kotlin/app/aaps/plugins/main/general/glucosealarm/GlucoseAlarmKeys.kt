@@ -53,11 +53,16 @@ enum class GlucoseAlarmStringNonKey(
     override val exportable: Boolean = true
 ) : StringNonPreferenceKey {
 
-    // Per bound-set time-of-day schedules. Each is a JSON array of { seconds, value(mg/dL), horizon(min) } blocks.
-    LowWarnSchedule("glucose_alarm_low_warn_schedule", ""),
-    LowUrgentSchedule("glucose_alarm_low_urgent_schedule", ""),
-    HighWarnSchedule("glucose_alarm_high_warn_schedule", ""),
-    HighUrgentSchedule("glucose_alarm_high_urgent_schedule", ""),
+    // Per bound-set time-of-day schedules. Each is a JSON array of { seconds, value } blocks.
+    // Threshold schedules hold mg/dL, window schedules hold minutes.
+    LowWarnThreshold("glucose_alarm_low_warn_threshold", ""),
+    LowWarnWindow("glucose_alarm_low_warn_window", ""),
+    LowUrgentThreshold("glucose_alarm_low_urgent_threshold", ""),
+    LowUrgentWindow("glucose_alarm_low_urgent_window", ""),
+    HighWarnThreshold("glucose_alarm_high_warn_threshold", ""),
+    HighWarnWindow("glucose_alarm_high_warn_window", ""),
+    HighUrgentThreshold("glucose_alarm_high_urgent_threshold", ""),
+    HighUrgentWindow("glucose_alarm_high_urgent_window", ""),
 }
 
 enum class GlucoseAlarmLongNonKey(
@@ -66,7 +71,11 @@ enum class GlucoseAlarmLongNonKey(
     override val exportable: Boolean = true
 ) : LongNonPreferenceKey {
 
-    // Timestamp until which the given channel is suppressed (1-min re-alarm throttle + snooze).
+    // Timestamp until which the channel is suppressed (1-min repeat throttle + snooze), and the
+    // severity (Tier ordinal) last fired on the channel - persisted so snooze survives a restart
+    // while an escalation to a higher tier still breaks through.
     NextLowAlarm("glucose_alarm_next_low", 0L),
     NextHighAlarm("glucose_alarm_next_high", 0L),
+    LastLowTier("glucose_alarm_last_low_tier", 0L),
+    LastHighTier("glucose_alarm_last_high_tier", 0L),
 }

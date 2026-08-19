@@ -14,6 +14,8 @@
     <string name="glucose_alarm_high_urgent_title">High urgent (3 beeps)</string>
     <string name="glucose_alarm_snooze_title">Snooze duration [min]</string>
     <string name="glucose_alarm_schedule_description">For each alarm set a threshold and prediction window (minutes), per time of day. Add time blocks with the + button. Enable/disable each alarm in the plugin preferences.</string>
+    <string name="glucose_alarm_threshold_label">threshold</string>
+    <string name="glucose_alarm_window_label">prediction window [min]</string>
 
     <!-- SMS Communicator & OTP Authenticator -->
 

@@ -43,11 +43,14 @@ import javax.inject.Singleton
 /**
  * Local predictive glucose alarms with a two-tier (warning / urgent) system per side.
  *
- * Each of the four bound-sets (low-warning, low-urgent, high-warning, high-urgent) has its own
- * time-of-day schedule of {threshold, prediction-window}. Crossing a warning bound plays 2 beeps;
- * crossing the more extreme urgent bound plays 3 beeps (same pitch: C5 for low, F6 for high).
- * While a channel is active the beep repeats once a minute until snoozed; escalation from warning
- * to urgent breaks an active snooze. No fresh BG -> no alarm (owned by the missed-BG alarm).
+ * Each of the four bound-sets has a time-of-day threshold schedule (mg/dL) and a separate
+ * time-of-day prediction-window schedule (minutes). Warning = 2 beeps, urgent = 3 beeps (one-shot
+ * WAV via ToastUtils, not the looping alarm service). A silent notification carries the banner +
+ * Snooze. While actively due the beep repeats once a minute until snoozed; escalation warning->
+ * urgent breaks an active snooze (last-fired tier is persisted so this survives a restart). A
+ * partial wakelock is held only while actively beeping. Warning alarms are suppressed when BG is
+ * trending back in range (low & rising / high & falling); urgent is never suppressed. No fresh BG
+ * -> no alarm.
  */
 @Singleton
 class GlucoseAlarmPlugin @Inject constructor(
@@ -83,24 +86,31 @@ class GlucoseAlarmPlugin @Inject constructor(
     private var handler: Handler? = null
     private var wakeLock: PowerManager.WakeLock? = null
 
-    // In-memory severity of the last fired alarm per channel; used to break snooze on escalation.
-    @Volatile private var lastLowTier = 0
-    @Volatile private var lastHighTier = 0
-
-    private val refreshLoop = Runnable { evaluateAndReschedule() }
-
     companion object {
 
         private const val STALE_MINUTES = 11L
-        private val RE_ALARM_MS = T.mins(1).msecs()      // repeat beep once a minute while active
+        private val RE_ALARM_MS = T.mins(1).msecs()   // repeat beep once a minute while due
         private val TICK_MS = T.secs(60).msecs()
 
-        // Defaults used when a schedule has never been configured.
         private const val LOW_WARN_DEF = 80.0
         private const val LOW_URGENT_DEF = 60.0
         private const val HIGH_WARN_DEF = 180.0
         private const val HIGH_URGENT_DEF = 250.0
-        private const val HORIZON_DEF = 15
+        private const val WINDOW_DEF = 15.0
+        private const val WINDOW_MIN = 5.0
+        private const val WINDOW_MAX = 60.0
+    }
+
+    private var refreshLoop: Runnable = Runnable { }
+
+    init {
+        refreshLoop = Runnable {
+            try {
+                evaluate()
+            } finally {
+                handler?.postDelayed(refreshLoop, TICK_MS)
+            }
+        }
     }
 
     @SuppressLint("WakelockTimeout")
@@ -123,81 +133,80 @@ class GlucoseAlarmPlugin @Inject constructor(
         super.onStop()
     }
 
-    private fun evaluateAndReschedule() {
-        try {
-            evaluate()
-        } finally {
-            handler?.postDelayed(refreshLoop, TICK_MS)
-        }
-    }
-
     /** Evaluate current BG against both tiers on each side and raise/clear/repeat alarms. */
     fun evaluate() {
-        if (!preferences.get(GlucoseAlarmBooleanKey.Enabled)) {
-            clearChannel(isLow = true); clearChannel(isLow = false); releaseWake(); return
-        }
-        val gv = persistenceLayer.getLastGlucoseValue()
-        if (gv == null || dateUtil.isOlderThan(gv.timestamp, STALE_MINUTES)) {
-            // No fresh BG -> no alarm; the missed-BG alarm owns the no-data case.
-            clearChannel(isLow = true); clearChannel(isLow = false); releaseWake(); return
-        }
-        val status: GlucoseStatus = glucoseStatusProvider.getGlucoseStatusData(allowOldData = false)
-            ?: object : GlucoseStatus {
+        if (handler == null) return
+        try {
+            if (!preferences.get(GlucoseAlarmBooleanKey.Enabled)) {
+                clearChannel(isLow = true); clearChannel(isLow = false); releaseWake(); return
+            }
+            val gv = persistenceLayer.getLastGlucoseValue()
+            if (gv == null || dateUtil.isOlderThan(gv.timestamp, STALE_MINUTES)) {
+                clearChannel(isLow = true); clearChannel(isLow = false); releaseWake(); return
+            }
+            // Always evaluate the freshest reading's level; use trend only if the APS status is fresh.
+            val provided = glucoseStatusProvider.getGlucoseStatusData(allowOldData = false)
+            val delta = if (provided != null && !dateUtil.isOlderThan(provided.date, STALE_MINUTES)) provided.shortAvgDelta else 0.0
+            val status: GlucoseStatus = object : GlucoseStatus {
                 override val glucose: Double = gv.value
                 override val noise: Double = 0.0
-                override val delta: Double = 0.0
-                override val shortAvgDelta: Double = 0.0
-                override val longAvgDelta: Double = 0.0
+                override val delta: Double = delta
+                override val shortAvgDelta: Double = delta
+                override val longAvgDelta: Double = delta
                 override val date: Long = gv.timestamp
             }
-        val sec = secondsOfDay()
-        val lowTier = lowTier(status, sec)
-        val highTier = highTier(status, sec)
-        handleChannel(isLow = true, tier = lowTier)
-        handleChannel(isLow = false, tier = highTier)
-        if (lowTier != Tier.NONE || highTier != Tier.NONE) acquireWake() else releaseWake()
+            val sec = secondsOfDay()
+            val lowTier = lowTier(status, sec)
+            val highTier = highTier(status, sec)
+            handleChannel(isLow = true, tier = lowTier)
+            handleChannel(isLow = false, tier = highTier)
+            updateWakeLock(lowTier, highTier)
+        } catch (t: Throwable) {
+            aapsLogger.error(LTag.CORE, "Glucose alarm evaluate failed", t)
+            releaseWake()
+        }
     }
 
     private fun lowTier(status: GlucoseStatus, sec: Int): Tier = when {
         // Urgent always sounds (no trend suppression); warning is suppressed while recovering.
         preferences.get(GlucoseAlarmBooleanKey.LowUrgentEnabled) &&
-            isLow(status, GlucoseAlarmStringNonKey.LowUrgentSchedule, LOW_URGENT_DEF, sec, suppressWhenRecovering = false) -> Tier.URGENT
+            isLow(status, GlucoseAlarmStringNonKey.LowUrgentThreshold, GlucoseAlarmStringNonKey.LowUrgentWindow, LOW_URGENT_DEF, sec, suppressWhenRecovering = false) -> Tier.URGENT
 
         preferences.get(GlucoseAlarmBooleanKey.LowWarnEnabled) &&
-            isLow(status, GlucoseAlarmStringNonKey.LowWarnSchedule, LOW_WARN_DEF, sec, suppressWhenRecovering = true)      -> Tier.WARNING
+            isLow(status, GlucoseAlarmStringNonKey.LowWarnThreshold, GlucoseAlarmStringNonKey.LowWarnWindow, LOW_WARN_DEF, sec, suppressWhenRecovering = true) -> Tier.WARNING
 
-        else                                                                                                             -> Tier.NONE
+        else                                                                                                                                                    -> Tier.NONE
     }
 
     private fun highTier(status: GlucoseStatus, sec: Int): Tier = when {
         preferences.get(GlucoseAlarmBooleanKey.HighUrgentEnabled) &&
-            isHigh(status, GlucoseAlarmStringNonKey.HighUrgentSchedule, HIGH_URGENT_DEF, sec, suppressWhenRecovering = false) -> Tier.URGENT
+            isHigh(status, GlucoseAlarmStringNonKey.HighUrgentThreshold, GlucoseAlarmStringNonKey.HighUrgentWindow, HIGH_URGENT_DEF, sec, suppressWhenRecovering = false) -> Tier.URGENT
 
         preferences.get(GlucoseAlarmBooleanKey.HighWarnEnabled) &&
-            isHigh(status, GlucoseAlarmStringNonKey.HighWarnSchedule, HIGH_WARN_DEF, sec, suppressWhenRecovering = true)      -> Tier.WARNING
+            isHigh(status, GlucoseAlarmStringNonKey.HighWarnThreshold, GlucoseAlarmStringNonKey.HighWarnWindow, HIGH_WARN_DEF, sec, suppressWhenRecovering = true) -> Tier.WARNING
 
-        else                                                                                                                -> Tier.NONE
+        else                                                                                                                                                        -> Tier.NONE
     }
 
-    private fun isLow(status: GlucoseStatus, key: GlucoseAlarmStringNonKey, def: Double, sec: Int, suppressWhenRecovering: Boolean): Boolean {
-        val sched = GlucoseAlarmSchedule.fromJson(preferences.get(key), def, HORIZON_DEF)
-        val threshold = sched.thresholdAt(sec)
+    private fun windowAt(key: GlucoseAlarmStringNonKey, sec: Int): Int =
+        GlucoseAlarmSchedule.fromJson(preferences.get(key), WINDOW_DEF, WINDOW_MIN, WINDOW_MAX).valueAt(sec).toInt()
+
+    private fun isLow(status: GlucoseStatus, thresholdKey: GlucoseAlarmStringNonKey, windowKey: GlucoseAlarmStringNonKey, def: Double, sec: Int, suppressWhenRecovering: Boolean): Boolean {
+        val threshold = GlucoseAlarmSchedule.fromJson(preferences.get(thresholdKey), def).valueAt(sec)
         if (threshold <= 0.0) return false
-        val risk = GlucosePredictor.evaluateLow(status, threshold, sched.horizonAt(sec))
+        val risk = GlucosePredictor.evaluateLow(status, threshold, windowAt(windowKey, sec))
         if (risk != GlucosePredictor.LowRisk.LOW_NOW && risk != GlucosePredictor.LowRisk.PREDICTED_LOW) return false
-        // Don't alarm a currently-low reading that is already recovering (rising). A PREDICTED_LOW
+        // Don't alarm a currently-low reading that is already recovering (rising). PREDICTED_LOW
         // only occurs while falling, so it is never suppressed.
         if (suppressWhenRecovering && risk == GlucosePredictor.LowRisk.LOW_NOW && status.shortAvgDelta > 0.0) return false
         return true
     }
 
-    private fun isHigh(status: GlucoseStatus, key: GlucoseAlarmStringNonKey, def: Double, sec: Int, suppressWhenRecovering: Boolean): Boolean {
-        val sched = GlucoseAlarmSchedule.fromJson(preferences.get(key), def, HORIZON_DEF)
-        val threshold = sched.thresholdAt(sec)
+    private fun isHigh(status: GlucoseStatus, thresholdKey: GlucoseAlarmStringNonKey, windowKey: GlucoseAlarmStringNonKey, def: Double, sec: Int, suppressWhenRecovering: Boolean): Boolean {
+        val threshold = GlucoseAlarmSchedule.fromJson(preferences.get(thresholdKey), def).valueAt(sec)
         if (threshold <= 0.0) return false
-        val risk = GlucosePredictor.evaluateHigh(status, threshold, sched.horizonAt(sec))
+        val risk = GlucosePredictor.evaluateHigh(status, threshold, windowAt(windowKey, sec))
         if (risk != GlucosePredictor.HighRisk.HIGH_NOW && risk != GlucosePredictor.HighRisk.PREDICTED_HIGH) return false
-        // Don't alarm a currently-high reading that is already recovering (falling).
         if (suppressWhenRecovering && risk == GlucosePredictor.HighRisk.HIGH_NOW && status.shortAvgDelta < 0.0) return false
         return true
     }
@@ -207,18 +216,20 @@ class GlucoseAlarmPlugin @Inject constructor(
     private fun handleChannel(isLow: Boolean, tier: Tier) {
         val id = if (isLow) Notification.GLUCOSE_ALARM_LOW else Notification.GLUCOSE_ALARM_HIGH
         val nextKey = if (isLow) GlucoseAlarmLongNonKey.NextLowAlarm else GlucoseAlarmLongNonKey.NextHighAlarm
+        val tierKey = if (isLow) GlucoseAlarmLongNonKey.LastLowTier else GlucoseAlarmLongNonKey.LastHighTier
 
         if (tier == Tier.NONE) {
-            if (isLow) lastLowTier = 0 else lastHighTier = 0
+            if (preferences.get(tierKey) != 0L) preferences.put(tierKey, 0L)
             if (preferences.get(nextKey) != 0L) preferences.put(nextKey, 0L)
             rxBus.send(EventDismissNotification(id))
             return
         }
 
-        val lastTier = if (isLow) lastLowTier else lastHighTier
+        val now = dateUtil.now()
+        val lastTier = preferences.get(tierKey).toInt()
         val escalated = tier.ordinal > lastTier
         // Suppressed while within the 1-min repeat window or an active snooze, unless escalating.
-        if (!escalated && preferences.get(nextKey) > dateUtil.now()) return
+        if (!escalated && preferences.get(nextKey) > now) return
 
         aapsLogger.info(LTag.CORE, "Glucose alarm firing: ${if (isLow) "LOW" else "HIGH"} $tier")
         playSound(soundFor(isLow, tier))
@@ -232,15 +243,24 @@ class GlucoseAlarmPlugin @Inject constructor(
         }
         rxBus.send(EventNewNotification(notification))
 
-        if (isLow) lastLowTier = tier.ordinal else lastHighTier = tier.ordinal
-        preferences.put(nextKey, dateUtil.now() + RE_ALARM_MS)
+        preferences.put(tierKey, tier.ordinal.toLong())
+        // Never shorten a concurrent snooze set from the UI thread; escalation resets the window.
+        val newNext = now + RE_ALARM_MS
+        preferences.put(nextKey, if (escalated) newNext else maxOf(newNext, preferences.get(nextKey)))
+    }
+
+    private fun updateWakeLock(lowTier: Tier, highTier: Tier) {
+        val now = dateUtil.now()
+        val lowBeeping = lowTier != Tier.NONE && preferences.get(GlucoseAlarmLongNonKey.NextLowAlarm) <= now + TICK_MS
+        val highBeeping = highTier != Tier.NONE && preferences.get(GlucoseAlarmLongNonKey.NextHighAlarm) <= now + TICK_MS
+        if (lowBeeping || highBeeping) acquireWake() else releaseWake()
     }
 
     private fun soundFor(isLow: Boolean, tier: Tier): Int = when {
-        isLow && tier == Tier.URGENT  -> R.raw.glucose_alarm_low_urgent
-        isLow                         -> R.raw.glucose_alarm_low
-        tier == Tier.URGENT           -> R.raw.glucose_alarm_high_urgent
-        else                          -> R.raw.glucose_alarm_high
+        isLow && tier == Tier.URGENT -> R.raw.glucose_alarm_low_urgent
+        isLow                        -> R.raw.glucose_alarm_low
+        tier == Tier.URGENT          -> R.raw.glucose_alarm_high_urgent
+        else                         -> R.raw.glucose_alarm_high
     }
 
     private fun playSound(soundId: Int) {
