@@ -91,14 +91,6 @@ class GlucoseAlarmPlugin @Inject constructor(
         private const val STALE_MINUTES = 11L
         private val RE_ALARM_MS = T.mins(1).msecs()   // repeat beep once a minute while due
         private val TICK_MS = T.secs(60).msecs()
-
-        private const val LOW_WARN_DEF = 80.0
-        private const val LOW_URGENT_DEF = 60.0
-        private const val HIGH_WARN_DEF = 180.0
-        private const val HIGH_URGENT_DEF = 250.0
-        private const val WINDOW_DEF = 15.0
-        private const val WINDOW_MIN = 5.0
-        private const val WINDOW_MAX = 60.0
     }
 
     private var refreshLoop: Runnable = Runnable { }
@@ -155,9 +147,9 @@ class GlucoseAlarmPlugin @Inject constructor(
                 override val longAvgDelta: Double = delta
                 override val date: Long = gv.timestamp
             }
-            val sec = secondsOfDay()
-            val lowTier = lowTier(status, sec)
-            val highTier = highTier(status, sec)
+            val block = GlucoseAlarmBlocks.fromJson(preferences.get(GlucoseAlarmStringNonKey.Blocks)).activeAt(secondsOfDay())
+            val lowTier = lowTier(status, block)
+            val highTier = highTier(status, block)
             handleChannel(isLow = true, tier = lowTier)
             handleChannel(isLow = false, tier = highTier)
             updateWakeLock(lowTier, highTier)
@@ -167,47 +159,41 @@ class GlucoseAlarmPlugin @Inject constructor(
         }
     }
 
-    private fun lowTier(status: GlucoseStatus, sec: Int): Tier = when {
-        // Urgent always sounds (no trend suppression); warning is suppressed while recovering.
-        preferences.get(GlucoseAlarmBooleanKey.LowUrgentEnabled) &&
-            isLow(status, GlucoseAlarmStringNonKey.LowUrgentThreshold, GlucoseAlarmStringNonKey.LowUrgentWindow, LOW_URGENT_DEF, sec, suppressWhenRecovering = false) -> Tier.URGENT
-
-        preferences.get(GlucoseAlarmBooleanKey.LowWarnEnabled) &&
-            isLow(status, GlucoseAlarmStringNonKey.LowWarnThreshold, GlucoseAlarmStringNonKey.LowWarnWindow, LOW_WARN_DEF, sec, suppressWhenRecovering = true) -> Tier.WARNING
-
-        else                                                                                                                                                    -> Tier.NONE
+    private fun lowTier(status: GlucoseStatus, block: GlucoseAlarmBlocks.Block): Tier = when {
+        // Urgent = plain level threshold (no prediction, never trend-suppressed).
+        preferences.get(GlucoseAlarmBooleanKey.LowUrgentEnabled) && isLevelLow(status, block.lowUrgentMgdl) -> Tier.URGENT
+        // Warning = predictive + suppressed while recovering (rising).
+        preferences.get(GlucoseAlarmBooleanKey.LowWarnEnabled) && isWarnLow(status, block.lowWarnMgdl, block.lowWarnWindowMin) -> Tier.WARNING
+        else                                                                                                                   -> Tier.NONE
     }
 
-    private fun highTier(status: GlucoseStatus, sec: Int): Tier = when {
-        preferences.get(GlucoseAlarmBooleanKey.HighUrgentEnabled) &&
-            isHigh(status, GlucoseAlarmStringNonKey.HighUrgentThreshold, GlucoseAlarmStringNonKey.HighUrgentWindow, HIGH_URGENT_DEF, sec, suppressWhenRecovering = false) -> Tier.URGENT
-
-        preferences.get(GlucoseAlarmBooleanKey.HighWarnEnabled) &&
-            isHigh(status, GlucoseAlarmStringNonKey.HighWarnThreshold, GlucoseAlarmStringNonKey.HighWarnWindow, HIGH_WARN_DEF, sec, suppressWhenRecovering = true) -> Tier.WARNING
-
-        else                                                                                                                                                        -> Tier.NONE
+    private fun highTier(status: GlucoseStatus, block: GlucoseAlarmBlocks.Block): Tier = when {
+        preferences.get(GlucoseAlarmBooleanKey.HighUrgentEnabled) && isLevelHigh(status, block.highUrgentMgdl) -> Tier.URGENT
+        preferences.get(GlucoseAlarmBooleanKey.HighWarnEnabled) && isWarnHigh(status, block.highWarnMgdl, block.highWarnWindowMin) -> Tier.WARNING
+        else                                                                                                                       -> Tier.NONE
     }
 
-    private fun windowAt(key: GlucoseAlarmStringNonKey, sec: Int): Int =
-        GlucoseAlarmSchedule.fromJson(preferences.get(key), WINDOW_DEF, WINDOW_MIN, WINDOW_MAX).valueAt(sec).toInt()
+    // Level-only (horizon 0 disables the projection in GlucosePredictor).
+    private fun isLevelLow(status: GlucoseStatus, threshold: Double): Boolean =
+        threshold > 0.0 && GlucosePredictor.evaluateLow(status, threshold, 0) == GlucosePredictor.LowRisk.LOW_NOW
 
-    private fun isLow(status: GlucoseStatus, thresholdKey: GlucoseAlarmStringNonKey, windowKey: GlucoseAlarmStringNonKey, def: Double, sec: Int, suppressWhenRecovering: Boolean): Boolean {
-        val threshold = GlucoseAlarmSchedule.fromJson(preferences.get(thresholdKey), def).valueAt(sec)
+    private fun isLevelHigh(status: GlucoseStatus, threshold: Double): Boolean =
+        threshold > 0.0 && GlucosePredictor.evaluateHigh(status, threshold, 0) == GlucosePredictor.HighRisk.HIGH_NOW
+
+    private fun isWarnLow(status: GlucoseStatus, threshold: Double, windowMin: Int): Boolean {
         if (threshold <= 0.0) return false
-        val risk = GlucosePredictor.evaluateLow(status, threshold, windowAt(windowKey, sec))
+        val risk = GlucosePredictor.evaluateLow(status, threshold, windowMin)
         if (risk != GlucosePredictor.LowRisk.LOW_NOW && risk != GlucosePredictor.LowRisk.PREDICTED_LOW) return false
-        // Don't alarm a currently-low reading that is already recovering (rising). PREDICTED_LOW
-        // only occurs while falling, so it is never suppressed.
-        if (suppressWhenRecovering && risk == GlucosePredictor.LowRisk.LOW_NOW && status.shortAvgDelta > 0.0) return false
+        // PREDICTED_LOW only occurs while falling, so it is never suppressed.
+        if (risk == GlucosePredictor.LowRisk.LOW_NOW && status.shortAvgDelta > 0.0) return false
         return true
     }
 
-    private fun isHigh(status: GlucoseStatus, thresholdKey: GlucoseAlarmStringNonKey, windowKey: GlucoseAlarmStringNonKey, def: Double, sec: Int, suppressWhenRecovering: Boolean): Boolean {
-        val threshold = GlucoseAlarmSchedule.fromJson(preferences.get(thresholdKey), def).valueAt(sec)
+    private fun isWarnHigh(status: GlucoseStatus, threshold: Double, windowMin: Int): Boolean {
         if (threshold <= 0.0) return false
-        val risk = GlucosePredictor.evaluateHigh(status, threshold, windowAt(windowKey, sec))
+        val risk = GlucosePredictor.evaluateHigh(status, threshold, windowMin)
         if (risk != GlucosePredictor.HighRisk.HIGH_NOW && risk != GlucosePredictor.HighRisk.PREDICTED_HIGH) return false
-        if (suppressWhenRecovering && risk == GlucosePredictor.HighRisk.HIGH_NOW && status.shortAvgDelta < 0.0) return false
+        if (risk == GlucosePredictor.HighRisk.HIGH_NOW && status.shortAvgDelta < 0.0) return false
         return true
     }
 

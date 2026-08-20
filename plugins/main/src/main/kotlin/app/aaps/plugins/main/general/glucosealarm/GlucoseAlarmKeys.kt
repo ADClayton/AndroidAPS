@@ -53,16 +53,8 @@ enum class GlucoseAlarmStringNonKey(
     override val exportable: Boolean = true
 ) : StringNonPreferenceKey {
 
-    // Per bound-set time-of-day schedules. Each is a JSON array of { seconds, value } blocks.
-    // Threshold schedules hold mg/dL, window schedules hold minutes.
-    LowWarnThreshold("glucose_alarm_low_warn_threshold", ""),
-    LowWarnWindow("glucose_alarm_low_warn_window", ""),
-    LowUrgentThreshold("glucose_alarm_low_urgent_threshold", ""),
-    LowUrgentWindow("glucose_alarm_low_urgent_window", ""),
-    HighWarnThreshold("glucose_alarm_high_warn_threshold", ""),
-    HighWarnWindow("glucose_alarm_high_warn_window", ""),
-    HighUrgentThreshold("glucose_alarm_high_urgent_threshold", ""),
-    HighUrgentWindow("glucose_alarm_high_urgent_window", ""),
+    // One shared set of time-of-day blocks (JSON) holding every alarm's threshold/window per period.
+    Blocks("glucose_alarm_blocks", ""),
 }
 
 enum class GlucoseAlarmLongNonKey(

@@ -8,23 +8,27 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="vertical"
-        android:padding="8dp">
+        android:padding="12dp">
 
         <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:padding="8dp"
+            android:paddingBottom="8dp"
             android:text="@string/glucose_alarm_schedule_description"
             android:textStyle="italic" />
 
-        <LinearLayout android:id="@+id/glucose_alarm_low_warn_threshold_holder" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" />
-        <LinearLayout android:id="@+id/glucose_alarm_low_warn_window_holder" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" />
-        <LinearLayout android:id="@+id/glucose_alarm_low_urgent_threshold_holder" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" />
-        <LinearLayout android:id="@+id/glucose_alarm_low_urgent_window_holder" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" />
-        <LinearLayout android:id="@+id/glucose_alarm_high_warn_threshold_holder" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" />
-        <LinearLayout android:id="@+id/glucose_alarm_high_warn_window_holder" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" />
-        <LinearLayout android:id="@+id/glucose_alarm_high_urgent_threshold_holder" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" />
-        <LinearLayout android:id="@+id/glucose_alarm_high_urgent_window_holder" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" />
+        <LinearLayout
+            android:id="@+id/glucose_alarm_blocks_container"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical" />
+
+        <Button
+            android:id="@+id/glucose_alarm_add_block"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text="@string/glucose_alarm_add_block" />
 
     </LinearLayout>
 
