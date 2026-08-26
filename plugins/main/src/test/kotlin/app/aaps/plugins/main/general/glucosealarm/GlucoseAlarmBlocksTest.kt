@@ -79,6 +79,13 @@ class GlucoseAlarmBlocksTest {
         assertThat(re.activeAt(0).lowWarnEnabled).isTrue()
     }
 
+    @Test fun duplicateStartTimesDeduped() {
+        val json = """[{"seconds":0,"lowWarn":80},{"seconds":21600,"lowWarn":85},{"seconds":21600,"lowWarn":90}]"""
+        val b = GlucoseAlarmBlocks.fromJson(json)
+        assertThat(b.blocks.count { it.startSeconds == 21600 }).isEqualTo(1)
+        assertThat(b.activeAt(21600).lowWarnMgdl).isEqualTo(85.0) // first occurrence kept
+    }
+
     @Test fun roundTripJson() {
         val b = GlucoseAlarmBlocks.default()
         b.addBlock(36000)

@@ -109,8 +109,10 @@ class GlucoseAlarmBlocks(val blocks: MutableList<Block>) {
                 }
                 if (parsed.isEmpty()) return default()
                 parsed.sortBy { it.startSeconds }
-                if (parsed.first().startSeconds != 0) parsed.add(0, parsed.first().copy(startSeconds = 0))
-                GlucoseAlarmBlocks(parsed)
+                // Drop any duplicate start times (keep the first) so activeAt() is deterministic.
+                val deduped = parsed.distinctBy { it.startSeconds }.toMutableList()
+                if (deduped.first().startSeconds != 0) deduped.add(0, deduped.first().copy(startSeconds = 0))
+                GlucoseAlarmBlocks(deduped)
             } catch (_: Exception) {
                 default()
             }

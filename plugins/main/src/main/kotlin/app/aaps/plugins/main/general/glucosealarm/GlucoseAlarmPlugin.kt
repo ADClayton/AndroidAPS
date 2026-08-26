@@ -121,8 +121,16 @@ class GlucoseAlarmPlugin @Inject constructor(
         handler?.removeCallbacksAndMessages(null)
         handler?.looper?.quit()
         handler = null
+        // Don't leave a banner/sound state behind when the plugin is turned off.
+        clearChannel(isLow = true)
+        clearChannel(isLow = false)
         releaseWake()
         super.onStop()
+    }
+
+    /** Trigger an immediate re-evaluation (e.g. after the block schedule is edited). */
+    fun requestEvaluate() {
+        handler?.post { evaluate() }
     }
 
     /** Evaluate current BG against both tiers on each side and raise/clear/repeat alarms. */

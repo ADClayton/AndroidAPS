@@ -34,11 +34,13 @@ class GlucoseAlarmFragment : DaggerFragment() {
     @Inject lateinit var rh: ResourceHelper
     @Inject lateinit var profileUtil: ProfileUtil
     @Inject lateinit var preferences: Preferences
+    @Inject lateinit var glucoseAlarmPlugin: GlucoseAlarmPlugin
 
     private var _binding: GlucoseAlarmFragmentBinding? = null
     private val binding get() = _binding!!
 
     private lateinit var model: GlucoseAlarmBlocks
+    private var dialog: AlertDialog? = null
 
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View {
         _binding = GlucoseAlarmFragmentBinding.inflate(inflater, container, false)
@@ -53,7 +55,7 @@ class GlucoseAlarmFragment : DaggerFragment() {
     }
 
     private fun rebuild() {
-        val container = binding.glucoseAlarmBlocksContainer
+        val container = _binding?.glucoseAlarmBlocksContainer ?: return
         container.removeAllViews()
         model.blocks.forEachIndexed { index, b ->
             val row = TextView(requireContext()).apply {
@@ -80,11 +82,13 @@ class GlucoseAlarmFragment : DaggerFragment() {
 
     private fun persist() {
         preferences.put(GlucoseAlarmStringNonKey.Blocks, model.toJson())
+        // Re-evaluate now so toggling an alarm off dismisses an active one immediately.
+        glucoseAlarmPlugin.requestEvaluate()
     }
 
     private fun showAddDialog() {
         val hourSpinner = hourSpinner(0)
-        AlertDialog.Builder(requireContext())
+        dialog = AlertDialog.Builder(requireContext())
             .setTitle(R.string.glucose_alarm_add_block)
             .setView(wrap(labeled(rh.gs(R.string.glucose_alarm_block_start), hourSpinner)))
             .setPositiveButton(android.R.string.ok) { _, _ ->
@@ -129,17 +133,22 @@ class GlucoseAlarmFragment : DaggerFragment() {
             .setTitle("%02d:00".format(b.startSeconds / 3600))
             .setView(wrap(content))
             .setPositiveButton(android.R.string.ok) { _, _ ->
-                hourSpinner?.let { b.startSeconds = it.selectedItemPosition * 3600 }
+                // Change the start hour only if it doesn't collide with another block.
+                hourSpinner?.let { sp ->
+                    val newStart = sp.selectedItemPosition * 3600
+                    if (newStart == b.startSeconds || model.blocks.none { it !== b && it.startSeconds == newStart })
+                        b.startSeconds = newStart
+                }
                 b.lowWarnEnabled = lowWarnOn.isChecked
                 b.lowUrgentEnabled = lowUrgentOn.isChecked
                 b.highWarnEnabled = highWarnOn.isChecked
                 b.highUrgentEnabled = highUrgentOn.isChecked
-                b.lowWarnMgdl = toMgdl(lowWarn, u)
+                b.lowWarnMgdl = toMgdlOr(lowWarn, u, b.lowWarnMgdl)
                 b.lowWarnWindowMin = SafeParse.stringToInt(lowWarnWin.text.toString()).coerceIn(GlucoseAlarmBlocks.WINDOW_MIN, GlucoseAlarmBlocks.WINDOW_MAX)
-                b.lowUrgentMgdl = toMgdl(lowUrgent, u)
-                b.highWarnMgdl = toMgdl(highWarn, u)
+                b.lowUrgentMgdl = toMgdlOr(lowUrgent, u, b.lowUrgentMgdl)
+                b.highWarnMgdl = toMgdlOr(highWarn, u, b.highWarnMgdl)
                 b.highWarnWindowMin = SafeParse.stringToInt(highWarnWin.text.toString()).coerceIn(GlucoseAlarmBlocks.WINDOW_MIN, GlucoseAlarmBlocks.WINDOW_MAX)
-                b.highUrgentMgdl = toMgdl(highUrgent, u)
+                b.highUrgentMgdl = toMgdlOr(highUrgent, u, b.highUrgentMgdl)
                 model.blocks.sortBy { it.startSeconds }
                 persist(); rebuild()
             }
@@ -147,11 +156,14 @@ class GlucoseAlarmFragment : DaggerFragment() {
         if (index != 0) builder.setNeutralButton(R.string.glucose_alarm_delete_block) { _, _ ->
             model.removeBlock(index); persist(); rebuild()
         }
-        builder.show()
+        dialog = builder.show()
     }
 
-    private fun toMgdl(field: EditText, units: GlucoseUnit): Double =
-        profileUtil.convertToMgdl(SafeParse.stringToDouble(field.text.toString()), units)
+    // Convert the entered display value to mg/dL; keep the previous value if the field is empty/invalid.
+    private fun toMgdlOr(field: EditText, units: GlucoseUnit, previousMgdl: Double): Double {
+        val v = SafeParse.stringToDouble(field.text.toString())
+        return if (v > 0.0) profileUtil.convertToMgdl(v, units) else previousMgdl
+    }
 
     private fun checkBox(label: String, checked: Boolean): CheckBox = CheckBox(requireContext()).apply {
         text = label
@@ -187,6 +199,8 @@ class GlucoseAlarmFragment : DaggerFragment() {
 
     override fun onDestroyView() {
         super.onDestroyView()
+        dialog?.dismiss()
+        dialog = null
         _binding = null
     }
 }
