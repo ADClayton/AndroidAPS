@@ -14,6 +14,7 @@
     <string name="glucose_alarm_high_urgent_title">High urgent (3 beeps)</string>
     <string name="glucose_alarm_snooze_title">Snooze duration [min]</string>
     <string name="glucose_alarm_schedule_description">Tap a time block to edit its thresholds. Warning alarms use a threshold and a prediction window (minutes); urgent alarms use a threshold only. Add blocks with the button below. Enable each alarm in the plugin preferences.</string>
+    <string name="glucose_alarm_none">(no alarms enabled)</string>
     <string name="glucose_alarm_add_block">Add time block</string>
     <string name="glucose_alarm_block_start">Start time</string>
     <string name="glucose_alarm_delete_block">Delete block</string>

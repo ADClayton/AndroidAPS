@@ -18,11 +18,15 @@ class GlucoseAlarmBlocks(val blocks: MutableList<Block>) {
 
     data class Block(
         var startSeconds: Int,
+        var lowWarnEnabled: Boolean,
         var lowWarnMgdl: Double,
         var lowWarnWindowMin: Int,
+        var lowUrgentEnabled: Boolean,
         var lowUrgentMgdl: Double,
+        var highWarnEnabled: Boolean,
         var highWarnMgdl: Double,
         var highWarnWindowMin: Int,
+        var highUrgentEnabled: Boolean,
         var highUrgentMgdl: Double
     )
 
@@ -51,8 +55,10 @@ class GlucoseAlarmBlocks(val blocks: MutableList<Block>) {
         for (b in blocks) arr.put(
             JSONObject()
                 .put("seconds", b.startSeconds)
-                .put("lowWarn", b.lowWarnMgdl).put("lowWarnWin", b.lowWarnWindowMin).put("lowUrgent", b.lowUrgentMgdl)
-                .put("highWarn", b.highWarnMgdl).put("highWarnWin", b.highWarnWindowMin).put("highUrgent", b.highUrgentMgdl)
+                .put("lowWarnOn", b.lowWarnEnabled).put("lowWarn", b.lowWarnMgdl).put("lowWarnWin", b.lowWarnWindowMin)
+                .put("lowUrgentOn", b.lowUrgentEnabled).put("lowUrgent", b.lowUrgentMgdl)
+                .put("highWarnOn", b.highWarnEnabled).put("highWarn", b.highWarnMgdl).put("highWarnWin", b.highWarnWindowMin)
+                .put("highUrgentOn", b.highUrgentEnabled).put("highUrgent", b.highUrgentMgdl)
         )
         return arr.toString()
     }
@@ -68,7 +74,13 @@ class GlucoseAlarmBlocks(val blocks: MutableList<Block>) {
         const val WINDOW_MAX = 60
 
         private fun defaultBlock(seconds: Int = 0) =
-            Block(seconds, LOW_WARN_DEF, WINDOW_DEF, LOW_URGENT_DEF, HIGH_WARN_DEF, WINDOW_DEF, HIGH_URGENT_DEF)
+            Block(
+                startSeconds = seconds,
+                lowWarnEnabled = true, lowWarnMgdl = LOW_WARN_DEF, lowWarnWindowMin = WINDOW_DEF,
+                lowUrgentEnabled = false, lowUrgentMgdl = LOW_URGENT_DEF,
+                highWarnEnabled = true, highWarnMgdl = HIGH_WARN_DEF, highWarnWindowMin = WINDOW_DEF,
+                highUrgentEnabled = false, highUrgentMgdl = HIGH_URGENT_DEF
+            )
 
         fun default() = GlucoseAlarmBlocks(mutableListOf(defaultBlock(0)))
 
@@ -82,11 +94,15 @@ class GlucoseAlarmBlocks(val blocks: MutableList<Block>) {
                     parsed.add(
                         Block(
                             startSeconds = o.getInt("seconds").coerceIn(0, 86399),
+                            lowWarnEnabled = o.optBoolean("lowWarnOn", true),
                             lowWarnMgdl = o.optDouble("lowWarn", LOW_WARN_DEF),
                             lowWarnWindowMin = o.optInt("lowWarnWin", WINDOW_DEF).coerceIn(WINDOW_MIN, WINDOW_MAX),
+                            lowUrgentEnabled = o.optBoolean("lowUrgentOn", false),
                             lowUrgentMgdl = o.optDouble("lowUrgent", LOW_URGENT_DEF),
+                            highWarnEnabled = o.optBoolean("highWarnOn", true),
                             highWarnMgdl = o.optDouble("highWarn", HIGH_WARN_DEF),
                             highWarnWindowMin = o.optInt("highWarnWin", WINDOW_DEF).coerceIn(WINDOW_MIN, WINDOW_MAX),
+                            highUrgentEnabled = o.optBoolean("highUrgentOn", false),
                             highUrgentMgdl = o.optDouble("highUrgent", HIGH_URGENT_DEF)
                         )
                     )

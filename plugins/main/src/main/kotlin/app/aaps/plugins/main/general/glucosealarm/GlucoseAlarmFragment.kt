@@ -7,6 +7,7 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ArrayAdapter
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.Spinner
@@ -68,9 +69,13 @@ class GlucoseAlarmFragment : DaggerFragment() {
     private fun rowSummary(b: GlucoseAlarmBlocks.Block): String {
         val u = profileUtil.units
         fun s(mgdl: Double) = profileUtil.fromMgdlToStringInUnits(mgdl, u)
-        return "%02d:00   ↓ %s / %s   ↑ %s / %s".format(
-            b.startSeconds / 3600, s(b.lowWarnMgdl), s(b.lowUrgentMgdl), s(b.highWarnMgdl), s(b.highUrgentMgdl)
-        )
+        val parts = ArrayList<String>()
+        if (b.lowWarnEnabled) parts += "L<${s(b.lowWarnMgdl)}"
+        if (b.lowUrgentEnabled) parts += "‼L<${s(b.lowUrgentMgdl)}"
+        if (b.highWarnEnabled) parts += "H>${s(b.highWarnMgdl)}"
+        if (b.highUrgentEnabled) parts += "‼H>${s(b.highUrgentMgdl)}"
+        val body = if (parts.isEmpty()) rh.gs(R.string.glucose_alarm_none) else parts.joinToString("   ")
+        return "%02d:00   %s".format(b.startSeconds / 3600, body)
     }
 
     private fun persist() {
@@ -98,6 +103,10 @@ class GlucoseAlarmFragment : DaggerFragment() {
         fun mins(v: Int) = numberField(v.toString(), false)
 
         val hourSpinner = if (index == 0) null else hourSpinner(b.startSeconds / 3600)
+        val lowWarnOn = checkBox(rh.gs(R.string.glucose_alarm_low_warn_title), b.lowWarnEnabled)
+        val lowUrgentOn = checkBox(rh.gs(R.string.glucose_alarm_low_urgent_title), b.lowUrgentEnabled)
+        val highWarnOn = checkBox(rh.gs(R.string.glucose_alarm_high_warn_title), b.highWarnEnabled)
+        val highUrgentOn = checkBox(rh.gs(R.string.glucose_alarm_high_urgent_title), b.highUrgentEnabled)
         val lowWarn = bg(b.lowWarnMgdl); val lowWarnWin = mins(b.lowWarnWindowMin)
         val lowUrgent = bg(b.lowUrgentMgdl)
         val highWarn = bg(b.highWarnMgdl); val highWarnWin = mins(b.highWarnWindowMin)
@@ -105,11 +114,15 @@ class GlucoseAlarmFragment : DaggerFragment() {
 
         val content = LinearLayout(requireContext()).apply { orientation = LinearLayout.VERTICAL }
         hourSpinner?.let { content.addView(labeled(rh.gs(R.string.glucose_alarm_block_start), it)) }
+        content.addView(lowWarnOn)
         content.addView(labeled(rh.gs(R.string.glucose_alarm_low_warn_threshold_title), lowWarn))
         content.addView(labeled(rh.gs(R.string.glucose_alarm_low_warn_window_title), lowWarnWin))
+        content.addView(lowUrgentOn)
         content.addView(labeled(rh.gs(R.string.glucose_alarm_low_urgent_threshold_title), lowUrgent))
+        content.addView(highWarnOn)
         content.addView(labeled(rh.gs(R.string.glucose_alarm_high_warn_threshold_title), highWarn))
         content.addView(labeled(rh.gs(R.string.glucose_alarm_high_warn_window_title), highWarnWin))
+        content.addView(highUrgentOn)
         content.addView(labeled(rh.gs(R.string.glucose_alarm_high_urgent_threshold_title), highUrgent))
 
         val builder = AlertDialog.Builder(requireContext())
@@ -117,6 +130,10 @@ class GlucoseAlarmFragment : DaggerFragment() {
             .setView(wrap(content))
             .setPositiveButton(android.R.string.ok) { _, _ ->
                 hourSpinner?.let { b.startSeconds = it.selectedItemPosition * 3600 }
+                b.lowWarnEnabled = lowWarnOn.isChecked
+                b.lowUrgentEnabled = lowUrgentOn.isChecked
+                b.highWarnEnabled = highWarnOn.isChecked
+                b.highUrgentEnabled = highUrgentOn.isChecked
                 b.lowWarnMgdl = toMgdl(lowWarn, u)
                 b.lowWarnWindowMin = SafeParse.stringToInt(lowWarnWin.text.toString()).coerceIn(GlucoseAlarmBlocks.WINDOW_MIN, GlucoseAlarmBlocks.WINDOW_MAX)
                 b.lowUrgentMgdl = toMgdl(lowUrgent, u)
@@ -135,6 +152,11 @@ class GlucoseAlarmFragment : DaggerFragment() {
 
     private fun toMgdl(field: EditText, units: GlucoseUnit): Double =
         profileUtil.convertToMgdl(SafeParse.stringToDouble(field.text.toString()), units)
+
+    private fun checkBox(label: String, checked: Boolean): CheckBox = CheckBox(requireContext()).apply {
+        text = label
+        isChecked = checked
+    }
 
     private fun numberField(value: String, decimals: Boolean): EditText = EditText(requireContext()).apply {
         inputType = InputType.TYPE_CLASS_NUMBER or (if (decimals) InputType.TYPE_NUMBER_FLAG_DECIMAL else 0)

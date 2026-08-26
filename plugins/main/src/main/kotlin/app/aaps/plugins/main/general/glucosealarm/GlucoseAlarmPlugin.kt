@@ -161,16 +161,16 @@ class GlucoseAlarmPlugin @Inject constructor(
 
     private fun lowTier(status: GlucoseStatus, block: GlucoseAlarmBlocks.Block): Tier = when {
         // Urgent = plain level threshold (no prediction, never trend-suppressed).
-        preferences.get(GlucoseAlarmBooleanKey.LowUrgentEnabled) && isLevelLow(status, block.lowUrgentMgdl) -> Tier.URGENT
+        block.lowUrgentEnabled && isLevelLow(status, block.lowUrgentMgdl) -> Tier.URGENT
         // Warning = predictive + suppressed while recovering (rising).
-        preferences.get(GlucoseAlarmBooleanKey.LowWarnEnabled) && isWarnLow(status, block.lowWarnMgdl, block.lowWarnWindowMin) -> Tier.WARNING
-        else                                                                                                                   -> Tier.NONE
+        block.lowWarnEnabled && isWarnLow(status, block.lowWarnMgdl, block.lowWarnWindowMin) -> Tier.WARNING
+        else                                                                                 -> Tier.NONE
     }
 
     private fun highTier(status: GlucoseStatus, block: GlucoseAlarmBlocks.Block): Tier = when {
-        preferences.get(GlucoseAlarmBooleanKey.HighUrgentEnabled) && isLevelHigh(status, block.highUrgentMgdl) -> Tier.URGENT
-        preferences.get(GlucoseAlarmBooleanKey.HighWarnEnabled) && isWarnHigh(status, block.highWarnMgdl, block.highWarnWindowMin) -> Tier.WARNING
-        else                                                                                                                       -> Tier.NONE
+        block.highUrgentEnabled && isLevelHigh(status, block.highUrgentMgdl) -> Tier.URGENT
+        block.highWarnEnabled && isWarnHigh(status, block.highWarnMgdl, block.highWarnWindowMin) -> Tier.WARNING
+        else                                                                                     -> Tier.NONE
     }
 
     // Level-only (horizon 0 disables the projection in GlucosePredictor).
@@ -284,10 +284,6 @@ class GlucoseAlarmPlugin @Inject constructor(
             title = rh.gs(R.string.glucose_alarm)
             initialExpandedChildrenCount = 0
             addPreference(AdaptiveSwitchPreference(ctx = context, booleanKey = GlucoseAlarmBooleanKey.Enabled, title = R.string.glucose_alarm_enabled_title))
-            addPreference(AdaptiveSwitchPreference(ctx = context, booleanKey = GlucoseAlarmBooleanKey.LowWarnEnabled, title = R.string.glucose_alarm_low_warn_title))
-            addPreference(AdaptiveSwitchPreference(ctx = context, booleanKey = GlucoseAlarmBooleanKey.LowUrgentEnabled, title = R.string.glucose_alarm_low_urgent_title))
-            addPreference(AdaptiveSwitchPreference(ctx = context, booleanKey = GlucoseAlarmBooleanKey.HighWarnEnabled, title = R.string.glucose_alarm_high_warn_title))
-            addPreference(AdaptiveSwitchPreference(ctx = context, booleanKey = GlucoseAlarmBooleanKey.HighUrgentEnabled, title = R.string.glucose_alarm_high_urgent_title))
             addPreference(AdaptiveIntPreference(ctx = context, intKey = GlucoseAlarmIntKey.SnoozeMinutes, title = R.string.glucose_alarm_snooze_title))
         }
     }

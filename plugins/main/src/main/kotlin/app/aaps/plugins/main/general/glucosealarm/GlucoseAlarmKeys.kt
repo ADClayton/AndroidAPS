@@ -21,10 +21,6 @@ enum class GlucoseAlarmBooleanKey(
 ) : BooleanPreferenceKey {
 
     Enabled("glucose_alarm_enabled", false),
-    LowWarnEnabled("glucose_alarm_low_warn_enabled", true, dependency = Enabled),
-    LowUrgentEnabled("glucose_alarm_low_urgent_enabled", false, dependency = Enabled),
-    HighWarnEnabled("glucose_alarm_high_warn_enabled", true, dependency = Enabled),
-    HighUrgentEnabled("glucose_alarm_high_urgent_enabled", false, dependency = Enabled),
 }
 
 enum class GlucoseAlarmIntKey(

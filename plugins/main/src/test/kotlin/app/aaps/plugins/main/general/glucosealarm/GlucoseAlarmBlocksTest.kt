@@ -61,6 +61,24 @@ class GlucoseAlarmBlocksTest {
         assertThat(b.blocks).hasSize(1)
     }
 
+    @Test fun defaultEnablesWarningsNotUrgent() {
+        val a = GlucoseAlarmBlocks.default().activeAt(0)
+        assertThat(a.lowWarnEnabled).isTrue()
+        assertThat(a.highWarnEnabled).isTrue()
+        assertThat(a.lowUrgentEnabled).isFalse()
+        assertThat(a.highUrgentEnabled).isFalse()
+    }
+
+    @Test fun perBlockEnablesRoundTrip() {
+        val b = GlucoseAlarmBlocks.default()
+        b.blocks.first().lowUrgentEnabled = true
+        b.blocks.first().highWarnEnabled = false
+        val re = GlucoseAlarmBlocks.fromJson(b.toJson())
+        assertThat(re.activeAt(0).lowUrgentEnabled).isTrue()
+        assertThat(re.activeAt(0).highWarnEnabled).isFalse()
+        assertThat(re.activeAt(0).lowWarnEnabled).isTrue()
+    }
+
     @Test fun roundTripJson() {
         val b = GlucoseAlarmBlocks.default()
         b.addBlock(36000)
