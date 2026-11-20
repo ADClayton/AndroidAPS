@@ -18,6 +18,7 @@ import dagger.android.ContributesAndroidInjector
         SMSCommunicatorModule::class,
         ProfileModule::class,
         ProfileModule.Bindings::class,
+        GlucoseAlarmModule::class,
         SkinsModule::class,
         ActionsModule::class,
         OverviewModule::class,
